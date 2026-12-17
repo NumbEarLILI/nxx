@@ -204,6 +204,7 @@ function schedule(fn, ms) {
 
 async function route() {
   schedule(null);
+  window.scrollTo(0, 0);
   if (!api.token) return renderLogin();
   document.body.classList.remove("logged-out");
   const [, view, arg] = (location.hash || "#/workflows").split("/");
@@ -340,7 +341,8 @@ async function viewWorkflow(wfId) {
   let lastSig = "";
   const fill = () => {
     const select = (id) => { state.selectedTask = id; fill(); };
-    head.replaceChildren(...workflowHead(wf, refresh));
+    head.replaceChildren();
+    append(head, workflowHead(wf, refresh));
     graph.replaceChildren(dag(wf.tasks, select));
     table.replaceChildren(taskTable(wf.tasks, select));
     const task = wf.tasks.find((t) => t.id === state.selectedTask);
