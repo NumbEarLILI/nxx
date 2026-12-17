@@ -36,6 +36,7 @@ class Engine:
         self.artifact_dir = self.data_dir / "artifacts"
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(self.data_dir / "conductor.db")
+        self.zone_seen: dict[str, float] = {}
 
     # ------------------------------------------------------------ workflows
 
@@ -78,11 +79,20 @@ class Engine:
         if not wf:
             raise NotFound(wf_id)
         tasks = self.store.query(
-            "SELECT id, level, level_reasons, status, attempts, agent_id, zone, sealed, exit_code, summary, error, updated_at"
-            " FROM tasks WHERE workflow_id = ? ORDER BY rowid",
+            "SELECT id, spec, level, level_reasons, status, attempts, max_attempts, agent_id, zone, sealed, exit_code,"
+            " summary, error, updated_at FROM tasks WHERE workflow_id = ? ORDER BY rowid",
             (wf_id,),
         )
         for t in tasks:
+            spec = TaskSpec.model_validate_json(t.pop("spec"))
+            t.update(
+                title=spec.title,
+                description=spec.description,
+                requires=spec.requires,
+                depends_on=spec.depends_on,
+                inputs=spec.input_tasks,
+                workspace=spec.workspace.type,
+            )
             t["level_reasons"] = json.loads(t["level_reasons"])
             t["sealed"] = bool(t["sealed"])
             t["artifacts"] = [
@@ -95,7 +105,44 @@ class Engine:
         return wf
 
     def workflows(self, limit: int = 50) -> list[dict[str, Any]]:
-        return self.store.query("SELECT * FROM workflows ORDER BY created_at DESC LIMIT ?", (limit,))
+        return self.store.query(
+            "SELECT w.*, COUNT(t.id) AS total,"
+            " SUM(t.status = 'succeeded') AS succeeded, SUM(t.status = 'running') AS running,"
+            " SUM(t.status IN ('failed', 'skipped', 'cancelled')) AS failed,"
+            " MAX(t.level) AS level, MAX(t.sealed) AS sealed"
+            " FROM workflows w LEFT JOIN tasks t ON t.workflow_id = w.id"
+            " GROUP BY w.id ORDER BY w.created_at DESC LIMIT ?",
+            (limit,),
+        )
+
+    def overview(self) -> dict[str, Any]:
+        running = {
+            r["agent_id"]: r["n"]
+            for r in self.store.query("SELECT agent_id, COUNT(*) AS n FROM tasks WHERE status = 'running' GROUP BY agent_id")
+        }
+        zones = [
+            {
+                "name": name,
+                "clearance": z.clearance,
+                "sealed": z.sealed,
+                "min_level": self.cfg.min_level(name),
+                "model_endpoints": z.model_endpoints,
+                "last_seen": self.zone_seen.get(name),
+            }
+            for name, z in self.cfg.zones.items()
+        ]
+        agents = [
+            {
+                "id": a.id,
+                "zone": a.zone,
+                "capabilities": a.capabilities,
+                "max_concurrency": a.max_concurrency,
+                "running": running.get(a.id, 0),
+            }
+            for a in self.cfg.agents
+        ]
+        counts = {r["status"]: r["n"] for r in self.store.query("SELECT status, COUNT(*) AS n FROM tasks GROUP BY status")}
+        return {"zones": zones, "agents": agents, "task_counts": counts, "now": time.time()}
 
     def cancel(self, wf_id: str, actor: str) -> dict[str, Any]:
         with self.store.tx() as db:
@@ -117,12 +164,14 @@ class Engine:
             (wf_id, task_id),
         )
 
-    def artifact_path(self, wf_id: str, task_id: str, name: str) -> Path:
-        row = self.store.one(
-            "SELECT 1 FROM artifacts WHERE workflow_id = ? AND task_id = ? AND name = ?", (wf_id, task_id, name)
-        )
-        if not row:
-            raise NotFound(name)
+    def artifact_path(self, wf_id: str, task_id: str, name: str, actor: str) -> Path:
+        with self.store.tx() as db:
+            row = db.execute(
+                "SELECT 1 FROM artifacts WHERE workflow_id = ? AND task_id = ? AND name = ?", (wf_id, task_id, name)
+            ).fetchone()
+            if not row:
+                raise NotFound(name)
+            self.store.audit(db, actor, "artifact.download", workflow_id=wf_id, task_id=task_id, name=name)
         return self.artifact_dir / wf_id / task_id / name
 
     def audit_log(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -136,6 +185,7 @@ class Engine:
     def claim(self, zone_name: str, offers: list[dict[str, Any]]) -> dict[str, Any] | None:
         zone = self.cfg.zones[zone_name]
         now = time.time()
+        self.zone_seen[zone_name] = now
         with self.store.tx() as db:
             self._requeue_expired(db, now)
 

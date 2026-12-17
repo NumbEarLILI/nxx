@@ -2,7 +2,10 @@
 
 import os
 import sys
+import time
 from pathlib import Path
+
+time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 
 ws = Path(os.environ["CONDUCTOR_WORKSPACE"])
 out = Path(os.environ["CONDUCTOR_OUTPUT_DIR"])

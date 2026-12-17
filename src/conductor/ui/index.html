@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>conductor 控制台</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="5" cy="12" r="2.6"/><circle cx="19" cy="5" r="2.6"/><circle cx="19" cy="19" r="2.6"/><path d="M7.3 11 16.7 6M7.3 13l9.4 5" fill="none" stroke-width="1.8"/></svg>
+      <span>conductor</span>
+    </div>
+    <nav id="nav">
+      <a href="#/workflows" data-route="workflows">工作流</a>
+      <a href="#/submit" data-route="submit">提交工作流</a>
+      <a href="#/agents" data-route="agents">Agent 与区域</a>
+      <a href="#/audit" data-route="audit">审计日志</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="runner-status"></div>
+      <button id="logout" class="link">退出登录</button>
+    </div>
+  </aside>
+  <main id="main"></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
