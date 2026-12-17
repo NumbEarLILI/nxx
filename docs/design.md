@@ -150,7 +150,9 @@ tasks:
 | `GET /api/workflows[/{id}]` | 查询状态；sealed 任务只有状态和退出码 |
 | `POST /api/workflows/{id}/cancel` | 取消 |
 | `GET /api/workflows/{id}/tasks/{tid}/events` | 普通任务的运行日志 |
-| `GET /api/workflows/{id}/tasks/{tid}/artifacts/{name}` | 下载普通产物 |
+| `GET /api/workflows/{id}/tasks/{tid}/artifacts/{name}` | 下载普通产物（记入审计） |
+| `GET /api/overview` | 区域、agent、执行器最近连接时间、任务计数（供控制台使用） |
+| `GET /` | 网页控制台（静态页面，数据接口仍需管理令牌） |
 | `GET /api/audit` | 审计日志：提交、分类结果、派发、产物读取与拒绝、完成、租约过期 |
 | `POST /api/hooks/{name}` | webhook 触发：支持 GitHub `X-Hub-Signature-256` 签名或 `X-Conductor-Token`；`when` 过滤，`{{payload.x}}` 模板生成工作流 |
 | `/api/runner/*` | 执行器协议：认领、心跳、上传产物、完成、读取输入 |
@@ -167,6 +169,7 @@ tasks:
 | `workspace.py` | git 快照导出、目录复制、来源白名单、diff 收集 |
 | `runner.py` | 区域执行器：认领、准备工作区、拉取输入、调用 agent、验收、收集产物、上报 |
 | `cli.py` | `conductor serve / runner / submit / status` |
+| `ui/` | 网页控制台：原生 HTML/CSS/JS，无构建步骤；所有服务端数据以纯文本渲染，防止 webhook 带入的内容执行脚本 |
 
 测试（`tests/`）用一个假 agent 覆盖端到端流程，包括：敏感任务只进可信区、sealed 区上传被拒、下游固定、跨级别读取被拒并审计、被剔除文件不在 git 历史中、执行器令牌不进入 agent 环境、重试与跳过、租约过期、webhook。
 
@@ -176,7 +179,6 @@ tasks:
 - 作者-评审循环：评审意见作为作者下一轮输入，最多 N 轮。
 - 多方案择优：同一任务派给多个 agent，按验收结果或评审打分选优。
 - 编排 MCP 服务：让 agent 在运行中提交子任务、读取允许的产物（同样经过读取规则）。
-- 简单 Web 看板：工作流 DAG、运行日志、审计查询。
 
 **阶段三：加固**
 - 每次运行进入独立容器（只挂载运行目录，按区域设置网络策略）。

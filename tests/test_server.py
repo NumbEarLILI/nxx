@@ -30,6 +30,43 @@ def test_auth_required(client, admin):
     assert client.post("/api/runner/claim", headers=admin, json={"agents": []}).status_code == 401
 
 
+def test_ui_is_served_without_token(client):
+    resp = client.get("/", follow_redirects=False)
+    assert resp.status_code == 307 and resp.headers["location"] == "/ui/"
+    page = client.get("/ui/")
+    assert page.status_code == 200 and "app.js" in page.text
+    assert client.get("/ui/app.js").status_code == 200
+
+
+def test_overview_and_workflow_views_for_ui(client, admin):
+    assert client.get("/api/overview").status_code == 401
+    wf = submit(client, admin, [{"id": "a", "title": "A", "requires": ["code"]}, {"id": "b", "title": "B", "level": "L3", "depends_on": ["a"], "inputs": []}])
+    task = wf["tasks"][1]
+    assert task["title"] == "B" and task["depends_on"] == ["a"] and task["inputs"] == [] and task["workspace"] == "none"
+
+    ov = client.get("/api/overview", headers=admin).json()
+    assert {z["name"]: z["min_level"] for z in ov["zones"]} == {"trusted": "L2", "general": "L0"}
+    assert all(z["last_seen"] is None for z in ov["zones"])
+    claim(client, GENERAL, "claude-code")
+    ov = client.get("/api/overview", headers=admin).json()
+    assert next(z for z in ov["zones"] if z["name"] == "general")["last_seen"] is not None
+    assert next(a for a in ov["agents"] if a["id"] == "claude-code")["running"] == 1
+    assert ov["task_counts"] == {"running": 1, "pending": 1}
+
+    [row] = client.get("/api/workflows", headers=admin).json()
+    assert (row["total"], row["running"], row["succeeded"], row["level"], row["sealed"]) == (2, 1, 0, "L3", 0)
+
+
+def test_admin_artifact_download_is_audited(client, admin):
+    wf = submit(client, admin, [{"id": "a", "title": "A"}])
+    run = claim(client, GENERAL, "claude-code")
+    client.put(f"/api/runner/runs/{run['run_id']}/artifacts/out.md", headers=GENERAL, content=b"hello")
+    resp = client.get(f"/api/workflows/{wf['id']}/tasks/a/artifacts/out.md", headers=admin)
+    assert resp.content == b"hello"
+    latest = client.get("/api/audit", headers=admin).json()[0]
+    assert latest["action"] == "artifact.download" and latest["detail"]["name"] == "out.md"
+
+
 def test_yaml_submission(client, admin):
     body = "name: y\ntasks:\n  - id: a\n    title: hello\n"
     resp = client.post("/api/workflows", headers=admin, content=body)

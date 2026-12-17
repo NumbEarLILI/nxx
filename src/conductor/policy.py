@@ -29,20 +29,20 @@ class Classified:
 def classify_task(task: TaskSpec, cfg: ClassificationConfig) -> Classified:
     """Raise (never lower) the declared level based on touched paths and content."""
     level = task.level
-    reasons = [f"declared {task.level}"]
+    reasons = [f"声明为 {task.level}"]
 
     for rule in cfg.paths:
         hit = next((p for p in task.paths if fnmatchcase(p, rule.glob)), None)
         if hit and rank(rule.level) > rank(level):
             level = rule.level
-            reasons.append(f"path {hit} matches {rule.glob} -> {rule.level}")
+            reasons.append(f"路径 {hit} 命中规则 {rule.glob} → {rule.level}")
 
     text = f"{task.title}\n{task.description}"
     rules = (BUILTIN_DETECTORS if cfg.builtin_detectors else []) + cfg.content
     for rule in rules:
         if rank(rule.level) > rank(level) and re.search(rule.pattern, text):
             level = rule.level
-            reasons.append(f"content matches {rule.name} -> {rule.level}")
+            reasons.append(f"内容命中检测器 {rule.name} → {rule.level}")
 
     return Classified(level, reasons)
 
@@ -56,7 +56,7 @@ def classify_workflow(tasks: list[TaskSpec], cfg: ClassificationConfig) -> dict[
             src_level = result[src].level
             if rank(src_level) > rank(c.level):
                 c.level = src_level
-                c.reasons.append(f"reads output of {src} ({src_level})")
+                c.reasons.append(f"读取了 {src} 的产物（{src_level}）")
         result[task.id] = c
     return result
 

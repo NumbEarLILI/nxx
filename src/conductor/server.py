@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import hmac
 import json
+from pathlib import Path
 from typing import Any
 
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from . import triggers
 from .engine import Conflict, Engine, NotFound, PolicyError
 from .models import ServerConfig, WorkflowSpec
+
+UI_DIR = Path(__file__).with_name("ui")
 
 
 class Offer(BaseModel):
@@ -91,6 +95,16 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/", include_in_schema=False)
+    def root() -> RedirectResponse:
+        return RedirectResponse("/ui/")
+
+    app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
+
+    @app.get("/api/overview")
+    def overview(_: str = Depends(admin)) -> dict[str, Any]:
+        return engine.overview()
+
     @app.post("/api/workflows")
     async def submit(request: Request, actor: str = Depends(admin)) -> dict[str, Any]:
         body = await request.body()
@@ -117,8 +131,8 @@ def create_app(cfg: ServerConfig) -> FastAPI:
         return engine.events(wf_id, task_id)
 
     @app.get("/api/workflows/{wf_id}/tasks/{task_id}/artifacts/{name}")
-    def task_artifact(wf_id: str, task_id: str, name: str, _: str = Depends(admin)) -> FileResponse:
-        return FileResponse(engine.artifact_path(wf_id, task_id, name))
+    def task_artifact(wf_id: str, task_id: str, name: str, actor: str = Depends(admin)) -> FileResponse:
+        return FileResponse(engine.artifact_path(wf_id, task_id, name, actor))
 
     @app.get("/api/audit")
     def audit(limit: int = 200, _: str = Depends(admin)) -> list[dict[str, Any]]:
