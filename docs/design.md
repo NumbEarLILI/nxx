@@ -152,6 +152,7 @@ tasks:
 | `GET /api/workflows/{id}/tasks/{tid}/events` | 普通任务的运行日志 |
 | `GET /api/workflows/{id}/tasks/{tid}/artifacts/{name}` | 下载普通产物（记入审计） |
 | `GET /api/overview` | 区域、agent、执行器最近连接时间、任务计数（供控制台使用） |
+| `GET /api/config` | 只读的整体配置：服务端配置，加上执行器和主 agent 认领时上报的自身配置（每分钟一次；只含环境变量名，命令行中像密钥的参数已在上报前隐藏），以及“声明了但没人提供 / 提供了但没声明”的 agent |
 | `GET /` | 网页控制台（静态页面，数据接口仍需管理令牌） |
 | `GET /api/audit` | 审计日志：提交、分类结果、派发、产物读取与拒绝、完成、租约过期 |
 | `POST /api/hooks/{name}` | webhook 触发：支持 GitHub `X-Hub-Signature-256` 签名或 `X-Conductor-Token`；`when` 过滤，`{{payload.x}}` 模板生成工作流 |
