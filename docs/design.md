@@ -152,6 +152,7 @@ tasks:
 | `GET /api/workflows/{id}/tasks/{tid}/events` | 普通任务的运行日志 |
 | `GET /api/workflows/{id}/tasks/{tid}/artifacts/{name}` | 下载普通产物（记入审计） |
 | `GET /api/overview` | 区域、agent、执行器最近连接时间、任务计数（供控制台使用） |
+| `GET /api/config/source`、`POST /api/config/check`、`PUT /api/config/source` | 在线编辑 `server.yaml`：读取原文和哈希；检查修改（差异、不能保存的原因、需要确认的隔离降级）；带基准哈希保存，校验通过后原子写入、热生效、备份旧版本并审计。不可在线修改：`data_dir`、已有令牌的环境变量名、`coordinator` 段的增删；有运行中任务的区域和 agent 不能删除或换区 |
 | `GET /api/config` | 只读的整体配置：服务端配置，加上执行器和主 agent 认领时上报的自身配置（每分钟一次；只含环境变量名，命令行中像密钥的参数已在上报前隐藏），以及“声明了但没人提供 / 提供了但没声明”的 agent |
 | `GET /` | 网页控制台（静态页面，数据接口仍需管理令牌） |
 | `GET /api/audit` | 审计日志：提交、分类结果、派发、产物读取与拒绝、完成、租约过期 |
@@ -203,6 +204,7 @@ tasks:
 | `policy.py` | 分类规则、级别传播、派发判定 |
 | `engine.py` | 状态机、调度、租约、重试、sealed 规则、审计 |
 | `conversation.py` | 对话、计划与批准、主 agent 的轮次和访问边界 |
+| `config_edit.py` | 在线修改服务端配置的检查：差异、不可在线修改的项、新令牌要求、隔离降级警告 |
 | `coordinator.py` | 主 agent 进程：工具调用循环、OpenAI 兼容模型客户端 |
 | `server.py` | FastAPI 服务与鉴权 |
 | `triggers.py` | webhook 验签、过滤与模板 |
