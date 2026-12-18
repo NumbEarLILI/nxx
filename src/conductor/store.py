@@ -64,6 +64,36 @@ CREATE TABLE IF NOT EXISTS events (
   kind TEXT NOT NULL,
   text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  pending_turn INTEGER NOT NULL DEFAULT 0,
+  turn_id TEXT,
+  turn_lease_expires REAL,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_session ON messages (session_id, seq);
+CREATE TABLE IF NOT EXISTS plans (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  spec TEXT NOT NULL,
+  levels TEXT NOT NULL,
+  explanation TEXT NOT NULL,
+  status TEXT NOT NULL,
+  workflow_id TEXT,
+  decided_by TEXT,
+  reason TEXT,
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL,
@@ -83,7 +113,13 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
         self._lock = threading.RLock()
+
+    def _migrate(self) -> None:
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(workflows)").fetchall()}
+        if "session_id" not in cols:
+            self._db.execute("ALTER TABLE workflows ADD COLUMN session_id TEXT")
 
     @contextmanager
     def tx(self) -> Iterator[sqlite3.Connection]:

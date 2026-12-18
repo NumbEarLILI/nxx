@@ -36,6 +36,13 @@ def cmd_runner(args: argparse.Namespace) -> None:
     Runner(cfg).run_forever()
 
 
+def cmd_coordinator(args: argparse.Namespace) -> None:
+    from .coordinator import Coordinator, CoordinatorConfig
+
+    cfg = CoordinatorConfig.model_validate(load_yaml(args.config))
+    Coordinator(cfg).run_forever()
+
+
 def cmd_submit(args: argparse.Namespace) -> None:
     with _admin_client(args) as http:
         resp = http.post("/api/workflows", content=Path(args.workflow).read_bytes())
@@ -98,6 +105,10 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("runner", help="run a zone runner")
     p.add_argument("--config", required=True)
     p.set_defaults(func=cmd_runner)
+
+    p = sub.add_parser("coordinator", help="run the main agent that talks with users and dispatches work")
+    p.add_argument("--config", required=True)
+    p.set_defaults(func=cmd_coordinator)
 
     for name, func in (("submit", cmd_submit), ("status", cmd_status)):
         p = sub.add_parser(name)

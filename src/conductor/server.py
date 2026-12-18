@@ -44,6 +44,96 @@ class CompleteRequest(BaseModel):
     error: str | None = None
 
 
+class NewSession(BaseModel):
+    title: str | None = None
+
+
+class UserMessage(BaseModel):
+    text: str
+
+
+class RejectPlan(BaseModel):
+    reason: str = ""
+
+
+class Turn(BaseModel):
+    turn_id: str
+
+
+class CoordinatorMessages(Turn):
+    messages: list[dict[str, Any]]
+
+
+class Proposal(Turn):
+    workflow: dict[str, Any]
+    explanation: str = ""
+
+
+def _register_chat_routes(app: FastAPI, engine: Engine, admin: Any, coordinator: Any, parse_workflow: Any) -> None:
+    # ---------------------------------------------------------------- user (admin token)
+
+    @app.get("/api/sessions")
+    def list_sessions(_: str = Depends(admin)) -> list[dict[str, Any]]:
+        return engine.sessions()
+
+    @app.post("/api/sessions")
+    def create_session(req: NewSession, actor: str = Depends(admin)) -> dict[str, Any]:
+        return engine.create_session(actor, req.title)
+
+    @app.get("/api/sessions/{sid}")
+    def get_session(sid: str, _: str = Depends(admin)) -> dict[str, Any]:
+        return engine.session(sid)
+
+    @app.post("/api/sessions/{sid}/messages")
+    def post_message(sid: str, req: UserMessage, actor: str = Depends(admin)) -> dict[str, Any]:
+        return engine.post_user_message(sid, req.text, actor)
+
+    @app.post("/api/plans/{plan_id}/approve")
+    def approve(plan_id: str, actor: str = Depends(admin)) -> dict[str, Any]:
+        return engine.approve_plan(plan_id, actor)
+
+    @app.post("/api/plans/{plan_id}/reject")
+    def reject(plan_id: str, req: RejectPlan, actor: str = Depends(admin)) -> dict[str, Any]:
+        return engine.reject_plan(plan_id, actor, req.reason)
+
+    # ---------------------------------------------------------------- coordinator token
+
+    @app.post("/api/coordinator/claim")
+    def claim_turn(_: str = Depends(coordinator)) -> dict[str, Any]:
+        return {"turn": engine.coordinator_claim()}
+
+    @app.get("/api/coordinator/catalog")
+    def catalog(_: str = Depends(coordinator)) -> dict[str, Any]:
+        ov = engine.overview()
+        return {"zones": ov["zones"], "agents": ov["agents"]}
+
+    @app.post("/api/coordinator/sessions/{sid}/messages")
+    def coordinator_messages(sid: str, req: CoordinatorMessages, _: str = Depends(coordinator)) -> dict[str, bool]:
+        engine.coordinator_post(sid, req.turn_id, req.messages)
+        return {"ok": True}
+
+    @app.post("/api/coordinator/sessions/{sid}/plans")
+    def propose(sid: str, req: Proposal, _: str = Depends(coordinator)) -> dict[str, Any]:
+        return engine.coordinator_propose(sid, req.turn_id, parse_workflow(req.workflow), req.explanation)
+
+    @app.get("/api/coordinator/sessions/{sid}/workflows/{wf_id}")
+    def coordinator_workflow(sid: str, wf_id: str, turn_id: str, _: str = Depends(coordinator)) -> dict[str, Any]:
+        return engine.coordinator_workflow(sid, turn_id, wf_id)
+
+    @app.get("/api/coordinator/sessions/{sid}/workflows/{wf_id}/tasks/{task_id}/artifacts/{name}")
+    def coordinator_artifact(sid: str, wf_id: str, task_id: str, name: str, turn_id: str, _: str = Depends(coordinator)) -> FileResponse:
+        return FileResponse(engine.coordinator_artifact(sid, turn_id, wf_id, task_id, name))
+
+    @app.post("/api/coordinator/sessions/{sid}/workflows/{wf_id}/cancel")
+    def coordinator_cancel(sid: str, wf_id: str, req: Turn, _: str = Depends(coordinator)) -> dict[str, Any]:
+        return engine.coordinator_cancel(sid, req.turn_id, wf_id)
+
+    @app.post("/api/coordinator/sessions/{sid}/done")
+    def coordinator_done(sid: str, req: Turn, _: str = Depends(coordinator)) -> dict[str, bool]:
+        engine.coordinator_done(sid, req.turn_id)
+        return {"ok": True}
+
+
 def _bearer(request: Request) -> str:
     auth = request.headers.get("authorization", "")
     if not auth.lower().startswith("bearer "):
@@ -55,6 +145,10 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     engine = Engine(cfg)
     admin_token = cfg.secret(cfg.admin_token_env)
     zone_tokens = {name: cfg.secret(z.token_env) for name, z in cfg.zones.items()}
+    coordinator_token = cfg.secret(cfg.coordinator.token_env) if cfg.coordinator else None
+    all_tokens = [admin_token, *zone_tokens.values(), *([coordinator_token] if coordinator_token else [])]
+    if len(set(all_tokens)) != len(all_tokens):
+        raise RuntimeError("admin, zone and coordinator tokens must all be different")
 
     app = FastAPI(title="conductor")
     app.state.engine = engine
@@ -83,11 +177,20 @@ def create_app(cfg: ServerConfig) -> FastAPI:
                 return name
         raise HTTPException(401, "invalid zone token")
 
+    def coordinator(request: Request) -> str:
+        if coordinator_token is None:
+            raise HTTPException(404, "coordinator is not configured")
+        if not hmac.compare_digest(_bearer(request), coordinator_token):
+            raise HTTPException(401, "invalid coordinator token")
+        return "coordinator"
+
     def parse_workflow(data: Any) -> WorkflowSpec:
         try:
             return WorkflowSpec.model_validate(data)
         except ValidationError as exc:
-            raise HTTPException(422, json.loads(exc.json())) from None
+            raise HTTPException(422, json.loads(exc.json(include_url=False, include_input=False))) from None
+
+    _register_chat_routes(app, engine, admin, coordinator, parse_workflow)
 
     # ------------------------------------------------------------ admin API
 

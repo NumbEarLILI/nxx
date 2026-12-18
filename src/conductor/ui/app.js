@@ -207,15 +207,17 @@ async function route() {
   window.scrollTo(0, 0);
   if (!api.token) return renderLogin();
   document.body.classList.remove("logged-out");
-  const [, view, arg] = (location.hash || "#/workflows").split("/");
+  const [, view = "chat", arg] = (location.hash || "#/chat").split("/");
   for (const a of document.querySelectorAll("#nav a")) a.classList.toggle("active", a.dataset.route === view);
+  main().classList.toggle("full", view === "chat");
   refreshRunnerStatus();
   try {
     if (view === "workflows" && arg) await viewWorkflow(decodeURIComponent(arg));
+    else if (view === "workflows") await viewWorkflows();
     else if (view === "submit") viewSubmit();
     else if (view === "agents") await viewAgents();
     else if (view === "audit") await viewAudit();
-    else await viewWorkflows();
+    else await viewChat(arg ? decodeURIComponent(arg) : null);
   } catch (e) {
     main().replaceChildren(h("div", { class: "card notice error" }, `加载失败：${e.message}`));
   }
@@ -689,6 +691,232 @@ async function viewAudit() {
         h("colgroup", {}, h("col", { style: "width:170px" }), h("col", { style: "width:170px" }), h("col", { style: "width:110px" }), h("col")),
         h("thead", {}, h("tr", {}, ["时间", "执行者", "动作", "详情"].map((t) => h("th", {}, t)))), body)));
   paint();
+}
+
+// ------------------------------------------------------------------ chat with the main agent
+
+const TOOL_LABEL = {
+  list_agents: () => "查看可用的 agent",
+  propose_workflow: (a) => `提交计划「${a.name || ""}」`,
+  get_workflow: (a) => `查看工作流 ${a.workflow_id || ""}`,
+  read_artifact: (a) => `读取产物 ${a.task_id || ""}/${a.name || ""}`,
+  cancel_workflow: (a) => `取消工作流 ${a.workflow_id || ""}`,
+};
+const PLAN_STATUS = { pending: "待批准", approved: "已批准", rejected: "已拒绝" };
+
+async function viewChat(sid) {
+  const [sessions, ov] = await Promise.all([api.get("/api/sessions"), api.get("/api/overview")]);
+  if (!sid && sessions.length) {
+    location.replace(`#/chat/${enc(sessions[0].id)}`);
+    return;
+  }
+  const list = h("div", { class: "chat-list" });
+  const header = h("div", { class: "chat-head" });
+  const thread = h("div", { class: "chat-thread" });
+  const banner = h("div");
+  const input = h("textarea", { class: "chat-input", rows: 2, placeholder: "告诉主 agent 你想完成什么…（Enter 发送，Shift+Enter 换行）" });
+  const send = h("button", { class: "btn primary", onclick: () => submit() }, "发送");
+  input.value = state.chatDraft || "";
+  input.addEventListener("input", () => (state.chatDraft = input.value));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submit();
+    }
+  });
+
+  main().replaceChildren(h("div", { class: "chat" },
+    h("div", { class: "chat-side" },
+      h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: () => newSession() }, "＋ 新对话"),
+      list),
+    h("div", { class: "chat-main" }, header, banner, thread,
+      h("div", { class: "chat-composer" }, input, send))));
+
+  let session = null;
+  let sig = "";
+
+  async function newSession() {
+    try {
+      const s = await api.post("/api/sessions", {});
+      location.hash = `#/chat/${enc(s.id)}`;
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function submit() {
+    const text = input.value.trim();
+    if (!text) return;
+    send.disabled = true;
+    try {
+      let target = sid;
+      if (!target) target = (await api.post("/api/sessions", {})).id;
+      session = await api.post(`/api/sessions/${enc(target)}/messages`, { text });
+      input.value = "";
+      state.chatDraft = "";
+      if (target !== sid) {
+        location.hash = `#/chat/${enc(target)}`;
+        return;
+      }
+      paint(true);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      send.disabled = false;
+      input.focus();
+    }
+  }
+
+  function paintList(items) {
+    list.replaceChildren(...(items.length ? items.map((s) => h("a", { class: `chat-item${s.id === sid ? " active" : ""}`, href: `#/chat/${enc(s.id)}` },
+      h("div", { class: "chat-item-title" }, s.title),
+      h("div", { class: "row", style: "gap:6px" },
+        h("span", { class: "muted", style: "font-size:12px" }, fmtTime(s.updated_at)),
+        s.pending_plans ? h("span", { class: "badge s-running" }, `${s.pending_plans} 个计划待批准`) : null,
+        s.thinking ? h("span", { class: "badge" }, "思考中") : null))) : [h("div", { class: "muted", style: "padding:12px 4px;font-size:13px" }, "还没有对话")]));
+  }
+
+  function paint(force) {
+    if (!session) {
+      header.replaceChildren(h("h1", {}, "和主 agent 对话"));
+      thread.replaceChildren(h("div", { class: "empty" },
+        h("p", {}, "主 agent 会理解你的目标，把工作拆成计划交给其他 agent 执行。"),
+        h("p", {}, "每个计划都会先给你审阅，批准后才会派发。")));
+      return;
+    }
+    const newSig = JSON.stringify([session.messages.length, session.plans, session.workflows, session.thinking, session.title, state.rejecting]);
+    paintBanner();
+    if (!force && newSig === sig) return;
+    sig = newSig;
+    header.replaceChildren(h("h1", {}, session.title), h("div", { class: "muted", style: "font-size:12px" }, session.id));
+    const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    thread.replaceChildren(...renderThread(session, ov, () => refresh(true)));
+    if (atBottom || force) thread.scrollTop = thread.scrollHeight;
+  }
+
+  function paintBanner() {
+    const c = session.coordinator;
+    let msg = null;
+    if (!c.configured) msg = "编排服务没有配置主 agent（server.yaml 里的 coordinator 段），消息不会被处理。";
+    else if (!c.last_seen || session.now - c.last_seen > ONLINE_WINDOW) msg = "主 agent 进程当前离线，消息会在它上线后处理。";
+    banner.replaceChildren(msg ? h("div", { class: "notice error chat-banner" }, msg) : "");
+  }
+
+  async function refresh(force) {
+    const [items, s] = await Promise.all([api.get("/api/sessions"), sid ? api.get(`/api/sessions/${enc(sid)}`) : null]);
+    paintList(items);
+    if (s) session = s;
+    paint(force);
+  }
+
+  paintList(sessions);
+  await refresh(true);
+  input.focus();
+  schedule(() => refresh(false).catch(() => {}), 2000);
+}
+
+function renderThread(session, ov, refresh) {
+  const results = {};
+  for (const m of session.messages) if (m.role === "tool") results[m.content.tool_call_id] = m.content;
+  const out = [];
+  for (const m of session.messages) {
+    const c = m.content;
+    if (m.role === "user") {
+      out.push(h("div", { class: "msg user" }, h("div", { class: "bubble" }, c.text)));
+    } else if (m.role === "assistant") {
+      if (c.text) {
+        out.push(h("div", { class: "msg agent" },
+          h("div", { class: "who" }, "主 agent"),
+          h("div", { class: `bubble${c.error ? " error" : ""}` }, c.text)));
+      }
+      for (const tc of c.tool_calls || []) out.push(toolLine(tc, results[tc.id]));
+    } else if (m.role === "plan") {
+      const plan = session.plans[c.plan_id];
+      if (plan) out.push(planCard(plan, session, ov, refresh));
+    } else if (m.role === "event") {
+      out.push(h("div", { class: "msg event" },
+        h("div", { class: "event-text" }, c.text),
+        c.workflow_id ? h("a", { href: `#/workflows/${enc(c.workflow_id)}` }, "查看工作流 →") : null));
+    }
+  }
+  if (session.thinking) out.push(h("div", { class: "msg agent" }, h("div", { class: "thinking" }, h("span"), h("span"), h("span"), " 主 agent 正在处理…")));
+  return out;
+}
+
+function toolLine(tc, result) {
+  let args = {};
+  try { args = JSON.parse(tc.arguments || "{}"); } catch (_) { /* show raw */ }
+  const label = (TOOL_LABEL[tc.name] || (() => tc.name))(args);
+  if (tc.name === "propose_workflow") return h("div", { class: "tool-line" }, h("span", { class: "tool-dot" }), label);
+  const body = result ? result.content : "执行中…";
+  return h("details", { class: "tool-line" },
+    h("summary", {}, h("span", { class: "tool-dot" }), label, result ? null : h("span", { class: "muted" }, "（执行中）")),
+    h("pre", { class: "box" }, body.length > 4000 ? body.slice(0, 4000) + "\n…" : body));
+}
+
+function planDestination(level, ov) {
+  const sealed = ov.zones.find((z) => z.sealed && rank(level) >= rank(z.min_level) && rank(level) <= rank(z.clearance));
+  if (sealed) return h("span", { class: "badge sealed" }, lockIcon(), `${sealed.name} 区（只进不出）`);
+  const open = ov.zones.find((z) => !z.sealed && rank(level) >= rank(z.min_level) && rank(level) <= rank(z.clearance));
+  return open ? h("span", { class: "badge" }, `${open.name} 区`) : h("span", { class: "badge s-failed" }, "没有可执行的区域");
+}
+
+const rank = (lv) => ["L0", "L1", "L2", "L3"].indexOf(lv);
+
+function planCard(plan, session, ov, refresh) {
+  const wf = plan.workflow_id && session.workflows[plan.workflow_id];
+  const approve = async (btn) => {
+    btn.disabled = true;
+    try { await api.post(`/api/plans/${enc(plan.id)}/approve`); toast("已批准，开始执行"); refresh(); } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+  const rejecting = state.rejecting && state.rejecting.plan === plan.id;
+  const reasonBox = h("textarea", { class: "chat-input", rows: 2, placeholder: "拒绝理由（会告诉主 agent，帮助它修改计划）" });
+  if (rejecting) reasonBox.value = state.rejecting.text || "";
+  reasonBox.addEventListener("input", () => (state.rejecting.text = reasonBox.value));
+  const reject = async () => {
+    try {
+      await api.post(`/api/plans/${enc(plan.id)}/reject`, { reason: reasonBox.value });
+      state.rejecting = null;
+      toast("已拒绝，主 agent 会根据理由修改");
+      refresh();
+    } catch (e) { toast(e.message, true); }
+  };
+  const toOpen = plan.spec.tasks.filter((t) => !ov.zones.some((z) => z.sealed && rank(plan.levels[t.id].level) >= rank(z.min_level)));
+
+  return h("div", { class: `plan plan-${plan.status}` },
+    h("div", { class: "row" },
+      h("strong", {}, `计划：${plan.spec.name}`),
+      h("span", { class: `badge ${plan.status === "pending" ? "s-running" : plan.status === "approved" ? "s-succeeded" : "s-failed"}` }, PLAN_STATUS[plan.status]),
+      h("span", { class: "spacer" }),
+      wf ? h("a", { href: `#/workflows/${enc(plan.workflow_id)}`, class: "row", style: "gap:6px" }, statusBadge(wf.status), "查看工作流 →") : null),
+    plan.explanation ? h("div", { class: "plan-explain" }, plan.explanation) : null,
+    h("table", { class: "plan-table" },
+      h("thead", {}, h("tr", {}, ["任务", "能力", "依赖", "级别", "去向"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, plan.spec.tasks.map((t) => {
+        const lv = plan.levels[t.id];
+        return h("tr", {},
+          h("td", {},
+            h("div", {}, t.title),
+            h("div", { class: "muted", style: "font-size:12px" }, t.id),
+            t.description ? h("details", { class: "plan-desc" }, h("summary", {}, "agent 将收到的完整内容"), h("div", { class: "text-block" }, `${t.title}\n\n${t.description}`)) : null),
+          h("td", {}, t.requires.map((r) => h("span", { class: "chip" }, r))),
+          h("td", {}, t.depends_on.length ? t.depends_on.map((d) => h("span", { class: "chip" }, d)) : h("span", { class: "muted" }, "—")),
+          h("td", { title: lv.reasons.join("\n") }, levelBadge(lv.level, true), h("div", { class: "muted", style: "font-size:11px;margin-top:2px" }, lv.reasons[lv.reasons.length - 1])),
+          h("td", {}, planDestination(lv.level, ov)));
+      }))),
+    plan.status === "pending" ? [
+      toOpen.length
+        ? h("div", { class: "notice sealed", style: "margin-top:10px" },
+          `批准前请确认：${toOpen.length} 个任务会交给普通区 agent，展开“agent 将收到的完整内容”检查其中没有不该外传的信息。`)
+        : null,
+      rejecting
+        ? h("div", { style: "margin-top:10px" }, reasonBox,
+          h("div", { class: "row", style: "margin-top:8px" },
+            h("button", { class: "btn danger", onclick: reject }, "确认拒绝"),
+            h("button", { class: "btn", onclick: () => { state.rejecting = null; refresh(); } }, "取消")))
+        : h("div", { class: "row", style: "margin-top:12px" },
+          h("button", { class: "btn primary", onclick: (e) => approve(e.currentTarget) }, "批准并执行"),
+          h("button", { class: "btn", onclick: () => { state.rejecting = { plan: plan.id, text: "" }; refresh(); } }, "拒绝")),
+    ] : null,
+    plan.status === "rejected" && plan.reason ? h("div", { class: "muted", style: "margin-top:8px;font-size:13px" }, `拒绝理由：${plan.reason}`) : null);
 }
 
 // ------------------------------------------------------------------ boot

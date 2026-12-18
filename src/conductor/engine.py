@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .conversation import ConversationMixin
+from .errors import Conflict, NotFound, PolicyError
 from .levels import allows
 from .models import ServerConfig, TaskSpec, WorkflowSpec
 from .policy import can_execute, classify_workflow
@@ -17,19 +19,10 @@ ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 MAX_EVENT_TEXT = 8000
 
 
-class PolicyError(Exception):
-    """The request violates an isolation rule (maps to HTTP 403)."""
+__all__ = ["ARTIFACT_NAME_RE", "Conflict", "Engine", "NotFound", "PolicyError"]
 
 
-class NotFound(Exception):
-    pass
-
-
-class Conflict(Exception):
-    pass
-
-
-class Engine:
+class Engine(ConversationMixin):
     def __init__(self, cfg: ServerConfig):
         self.cfg = cfg
         self.data_dir = Path(cfg.data_dir)
@@ -37,42 +30,47 @@ class Engine:
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(self.data_dir / "conductor.db")
         self.zone_seen: dict[str, float] = {}
+        self.coordinator_seen: float | None = None
 
     # ------------------------------------------------------------ workflows
 
     def submit(self, spec: WorkflowSpec, actor: str, source: str = "api") -> dict[str, Any]:
+        with self.store.tx() as db:
+            wf_id = self._insert_workflow(db, spec, actor, source, None)
+        return self.workflow(wf_id)
+
+    def _insert_workflow(self, db: sqlite3.Connection, spec: WorkflowSpec, actor: str, source: str, session_id: str | None) -> str:
         levels = classify_workflow(spec.tasks, self.cfg.classification)
         wf_id = new_id("wf")
         now = time.time()
-        with self.store.tx() as db:
+        db.execute(
+            "INSERT INTO workflows (id, name, status, source, session_id, created_at, updated_at) VALUES (?, ?, 'running', ?, ?, ?, ?)",
+            (wf_id, spec.name, source, session_id, now, now),
+        )
+        for t in spec.tasks:
+            c = levels[t.id]
             db.execute(
-                "INSERT INTO workflows (id, name, status, source, created_at, updated_at) VALUES (?, ?, 'running', ?, ?, ?)",
-                (wf_id, spec.name, source, now, now),
+                "INSERT INTO tasks (workflow_id, id, spec, level, level_reasons, status, max_attempts, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+                (
+                    wf_id,
+                    t.id,
+                    t.model_dump_json(),
+                    c.level,
+                    json.dumps(c.reasons, ensure_ascii=False),
+                    t.max_attempts or self.cfg.max_attempts,
+                    now,
+                ),
             )
-            for t in spec.tasks:
-                c = levels[t.id]
-                db.execute(
-                    "INSERT INTO tasks (workflow_id, id, spec, level, level_reasons, status, max_attempts, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
-                    (
-                        wf_id,
-                        t.id,
-                        t.model_dump_json(),
-                        c.level,
-                        json.dumps(c.reasons, ensure_ascii=False),
-                        t.max_attempts or self.cfg.max_attempts,
-                        now,
-                    ),
-                )
-            self.store.audit(
-                db,
-                actor,
-                "workflow.submit",
-                workflow_id=wf_id,
-                source=source,
-                levels={tid: c.level for tid, c in levels.items()},
-            )
-        return self.workflow(wf_id)
+        self.store.audit(
+            db,
+            actor,
+            "workflow.submit",
+            workflow_id=wf_id,
+            source=source,
+            levels={tid: c.level for tid, c in levels.items()},
+        )
+        return wf_id
 
     def workflow(self, wf_id: str) -> dict[str, Any]:
         wf = self.store.one("SELECT * FROM workflows WHERE id = ?", (wf_id,))
@@ -440,4 +438,7 @@ class Engine:
             final = "succeeded"
         else:
             final = "failed"
+        wf = db.execute("SELECT status, session_id FROM workflows WHERE id = ?", (wf_id,)).fetchone()
         db.execute("UPDATE workflows SET status = ?, updated_at = ? WHERE id = ?", (final, time.time(), wf_id))
+        if wf["session_id"] and wf["status"] == "running":
+            self._notify_workflow_finished(db, wf["session_id"], wf_id, final)
