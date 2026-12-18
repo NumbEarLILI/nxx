@@ -857,7 +857,8 @@ function toolLine(tc, result) {
   try { args = JSON.parse(tc.arguments || "{}"); } catch (_) { /* show raw */ }
   const label = (TOOL_LABEL[tc.name] || (() => tc.name))(args);
   if (tc.name === "propose_workflow") return h("div", { class: "tool-line" }, h("span", { class: "tool-dot" }), label);
-  const body = result ? result.content : "执行中…";
+  let body = result ? result.content : "执行中…";
+  try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (_) { /* plain text result */ }
   return h("details", { class: "tool-line" },
     h("summary", {}, h("span", { class: "tool-dot" }), label, result ? null : h("span", { class: "muted" }, "（执行中）")),
     h("pre", { class: "box" }, body.length > 4000 ? body.slice(0, 4000) + "\n…" : body));
