@@ -72,6 +72,11 @@ function s(tag, attrs, ...children) {
   return el;
 }
 
+function fill(el, ...children) {
+  el.replaceChildren();
+  append(el, children);
+}
+
 function append(el, children) {
   for (const c of children.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
@@ -137,6 +142,7 @@ const api = {
   },
   get(path) { return this.req("GET", path); },
   post(path, body) { return this.req("POST", path, body); },
+  put(path, body) { return this.req("PUT", path, body); },
 };
 
 const VALIDATION_MESSAGES = [
@@ -207,15 +213,19 @@ async function route() {
   window.scrollTo(0, 0);
   if (!api.token) return renderLogin();
   document.body.classList.remove("logged-out");
-  const [, view, arg] = (location.hash || "#/workflows").split("/");
+  const [, view = "chat", arg] = (location.hash || "#/chat").split("/");
   for (const a of document.querySelectorAll("#nav a")) a.classList.toggle("active", a.dataset.route === view);
+  main().classList.toggle("full", view === "chat");
   refreshRunnerStatus();
   try {
     if (view === "workflows" && arg) await viewWorkflow(decodeURIComponent(arg));
+    else if (view === "workflows") await viewWorkflows();
     else if (view === "submit") viewSubmit();
     else if (view === "agents") await viewAgents();
+    else if (view === "config" && arg === "edit") await viewConfigEdit();
+    else if (view === "config") await viewConfig();
     else if (view === "audit") await viewAudit();
-    else await viewWorkflows();
+    else await viewChat(arg ? decodeURIComponent(arg) : null);
   } catch (e) {
     main().replaceChildren(h("div", { class: "card notice error" }, `加载失败：${e.message}`));
   }
@@ -650,11 +660,255 @@ function zoneCard(z, ov) {
     z.sealed ? h("div", { class: "notice sealed" }, "该区域的产物、日志和摘要不会上传到编排服务。") : null);
 }
 
+// ------------------------------------------------------------------ configuration (read-only)
+
+async function viewConfig() {
+  const c = await api.get("/api/config");
+  const srv = c.server;
+  const from = (file) => h("span", { class: "muted", style: "font-weight:400;font-size:12px;margin-left:8px" }, `来自 ${file}`);
+  const chips = (list, empty = "—") => (list && list.length ? list.map((x) => h("span", { class: "chip" }, x)) : h("span", { class: "muted" }, empty));
+  const kv = (pairs) => h("div", { class: "kv config-kv" }, pairs.map(([k, v]) => [h("div", { class: "k" }, k), h("div", {}, v === null || v === undefined || v === "" ? "—" : v)]));
+  const cmd = (args) => h("code", { class: "cmd" }, args.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(" "));
+
+  const provided = {};
+  for (const r of c.runners) for (const [id, a] of Object.entries(r.agents)) (provided[`${id}@${r.zone}`] ||= []).push({ runner: r, agent: a });
+  const agentRows = srv.agents.map((a) => ({ ...a, declared: true }));
+  for (const key of c.undeclared_agents) {
+    const [id, zone] = key.split("@");
+    agentRows.push({ id, zone, capabilities: [], max_concurrency: null, declared: false });
+  }
+
+  main().replaceChildren();
+  append(main(), [
+    h("div", { class: "page-head" },
+      h("div", {}, h("h1", {}, "配置"),
+        h("div", { class: "sub" }, "服务端配置可在线编辑；执行器和主 agent 的配置保存在各自机器的 YAML 文件中，修改后重启对应进程。环境变量只显示名称，不显示值。")),
+      h("div", { class: "row" },
+        h("button", { class: "btn", onclick: route }, "刷新"),
+        h("a", { class: "btn primary", href: "#/config/edit" }, "编辑服务端配置"))),
+    c.unprovided_agents.length
+      ? h("div", { class: "card notice warn" }, `服务端声明了、但没有执行器提供的 agent：${c.unprovided_agents.join("、")}。派给它们的任务会一直排队；执行器启动后 1 分钟内会上报配置。`)
+      : null,
+    c.undeclared_agents.length
+      ? h("div", { class: "card notice error" }, `执行器提供了、但服务端没有声明的 agent：${c.undeclared_agents.join("、")}。这些执行器的认领会被拒绝，请在 server.yaml 的 agents 中声明，或从执行器配置中删除。`)
+      : null,
+
+    h("div", { class: "card" },
+      h("h2", {}, "Agent", from("server.yaml（区域、能力、并发）与执行器配置（命令）")),
+      h("table", { class: "config-table" },
+        h("thead", {}, h("tr", {}, ["Agent", "区域", "能力", "并发", "执行命令（执行器上报）"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, agentRows.map((a) => {
+          const impls = provided[`${a.id}@${a.zone}`] || [];
+          return h("tr", {},
+            h("td", {}, h("strong", {}, a.id), a.declared ? null : h("div", { class: "badge s-failed", style: "margin-top:4px" }, "服务端未声明")),
+            h("td", {}, a.zone),
+            h("td", {}, chips(a.capabilities)),
+            h("td", {}, a.max_concurrency ?? "—"),
+            h("td", {}, impls.length
+              ? impls.map(({ runner, agent }) => h("div", { class: "impl" },
+                cmd(agent.command),
+                h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+                  `主机 ${runner.host} · 槽位 ${agent.slots} · 超时 ${agent.timeout}s`,
+                  agent.env_keys.length ? ` · 额外环境变量 ${agent.env_keys.join(", ")}` : "")))
+              : h("span", { class: "muted" }, "没有执行器提供")));
+        })))),
+
+    h("div", { class: "card" },
+      h("h2", {}, "区域", from("server.yaml")),
+      h("table", { class: "config-table" },
+        h("thead", {}, h("tr", {}, ["区域", "最高可处理", "最低接收", "只进不出", "执行器令牌", "模型服务（审计用）"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, Object.entries(srv.zones).map(([name, z]) => h("tr", {},
+          h("td", {}, h("strong", {}, name)),
+          h("td", {}, levelBadge(z.clearance, true)),
+          h("td", {}, levelBadge(c.min_levels[name], true), z.min_level ? null : h("span", { class: "muted", style: "font-size:12px" }, " 自动")),
+          h("td", {}, z.sealed ? sealedBadge() : "否"),
+          h("td", {}, h("code", {}, z.token_env)),
+          h("td", {}, chips(z.model_endpoints))))))),
+
+    h("div", { class: "card" },
+      h("h2", {}, "执行器", from("各执行器的 runner yaml")),
+      c.runners.length
+        ? h("div", { class: "runner-grid" }, c.runners.map((r) => h("div", { class: "runner-box" },
+          h("div", { class: "row" }, h("strong", {}, `${r.zone} 区`), h("span", { class: "muted" }, `主机 ${r.host}`)),
+          kv([
+            ["数据目录", h("code", {}, r.data_dir)],
+            ["最后上报", ago(r.reported_at, c.now)],
+            ["允许的来源", chips(r.allowed_sources, "不限制")],
+            ["工作区剔除", chips(r.workspace_exclude, "无")],
+            ["透传环境变量", chips(r.inherit_env)],
+          ]))))
+        : h("div", { class: "muted" }, "还没有执行器上报配置。执行器启动后 1 分钟内会上报。")),
+
+    h("div", { class: "card" },
+      h("h2", {}, "主 agent", from("server.yaml 的 coordinator 与 coordinator.yaml")),
+      srv.coordinator
+        ? h("div", { class: "two-col" },
+          h("div", {}, h("h3", {}, "编排服务侧"), kv([
+            ["令牌环境变量", h("code", {}, srv.coordinator.token_env)],
+            ["自动批准", srv.coordinator.auto_approve_max_level ? `所有任务 ≤ ${srv.coordinator.auto_approve_max_level} 且不含验收命令时` : "不自动批准，一律人工批准"],
+            ["轮次租约", `${srv.coordinator.turn_lease_seconds} 秒`],
+          ])),
+          h("div", {}, h("h3", {}, "主 agent 进程（上报）"), c.coordinator
+            ? kv([
+              ["模型", h("strong", {}, c.coordinator.model)],
+              ["模型服务地址", h("code", {}, c.coordinator.base_url)],
+              ["密钥环境变量", c.coordinator.api_key_env ? h("code", {}, c.coordinator.api_key_env) : "不需要"],
+              ["温度 / 超时", `${c.coordinator.temperature} / ${c.coordinator.timeout}s`],
+              ["每轮最多步数", c.coordinator.max_steps],
+              ["最后上报", ago(c.coordinator.reported_at, c.now)],
+              ["团队约定", c.coordinator.instructions.trim() ? h("pre", { class: "box" }, c.coordinator.instructions.trim()) : null],
+            ])
+            : h("div", { class: "muted" }, "主 agent 进程还没有上报配置（未启动，或启动后不到 1 分钟）。")))
+        : h("div", { class: "muted" }, "未配置主 agent：在 server.yaml 中添加 coordinator 段后，对话页才可用。")),
+
+    h("div", { class: "card" },
+      h("h2", {}, "敏感级别判定规则", from("server.yaml 的 classification")),
+      h("div", { class: "muted", style: "margin-bottom:10px;font-size:13px" }, "规则只会上调任务级别。路径规则同时匹配 paths 字段和标题、描述、验收命令中出现的路径。"),
+      h("table", { class: "config-table" },
+        h("thead", {}, h("tr", {}, ["类型", "规则", "级别"].map((t) => h("th", {}, t)))),
+        h("tbody", {},
+          srv.classification.paths.map((r) => h("tr", {}, h("td", {}, "路径"), h("td", {}, h("code", {}, r.glob)), h("td", {}, levelBadge(r.level, true)))),
+          srv.classification.content.map((r) => h("tr", {}, h("td", {}, `内容：${r.name}`), h("td", {}, h("code", {}, r.pattern)), h("td", {}, levelBadge(r.level, true)))),
+          srv.classification.builtin_detectors
+            ? c.builtin_detectors.map((r) => h("tr", {}, h("td", {}, "内置检测"), h("td", {}, r.name), h("td", {}, levelBadge(r.level, true))))
+            : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "内置检测已关闭"))))),
+
+    h("div", { class: "card" },
+      h("h2", {}, "Webhook 触发器", from("server.yaml 的 triggers")),
+      srv.triggers.length
+        ? srv.triggers.map((t) => h("div", { class: "runner-box", style: "margin-bottom:10px" },
+          kv([
+            ["名称 / 地址", h("code", {}, `${t.name}  →  POST /api/hooks/${t.name}`)],
+            ["签名密钥环境变量", h("code", {}, t.secret_env)],
+            ["触发条件", chips(Object.entries(t.when).map(([k, v]) => `${k} = ${v}`), "任何请求")],
+            ["生成的工作流", h("pre", { class: "box" }, JSON.stringify(t.workflow, null, 2))],
+          ])))
+        : h("div", { class: "muted" }, "没有配置触发器。")),
+
+    h("div", { class: "card" },
+      h("h2", {}, "基本设置", from("server.yaml")),
+      kv([
+        ["数据目录", h("code", {}, srv.data_dir)],
+        ["管理令牌环境变量", h("code", {}, srv.admin_token_env)],
+        ["任务租约", `${srv.lease_seconds} 秒（执行器失联超过该时长，任务重新排队）`],
+        ["最大尝试次数", srv.max_attempts],
+      ]),
+      h("details", { style: "margin-top:12px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "完整服务端配置（JSON）"),
+        h("pre", { class: "box" }, JSON.stringify(srv, null, 2))))]);
+}
+
+async function viewConfigEdit() {
+  const src = await api.get("/api/config/source");
+  const head = h("div", { class: "page-head" },
+    h("div", {}, h("h1", {}, "编辑服务端配置"),
+      h("div", { class: "sub" }, src.editable ? src.path : "")),
+    h("a", { class: "btn", href: "#/config" }, "返回配置"));
+  if (!src.editable) {
+    fill(main(), head, h("div", { class: "card notice warn" }, "编排服务启动时没有指定配置文件，不能在线编辑。请用 conductor serve --config <文件> 启动。"));
+    return;
+  }
+
+  let base = src.sha256;
+  const editor = h("textarea", { class: "code config-editor", spellcheck: "false" });
+  editor.value = state.configDraft && state.configDraft.base === base ? state.configDraft.text : src.text;
+  const ack = h("input", { type: "checkbox" });
+  const result = h("div");
+  const checkBtn = h("button", { class: "btn", onclick: () => check() }, "检查修改");
+  const saveBtn = h("button", { class: "btn primary", onclick: () => save() }, "保存并生效");
+  let last = null;
+
+  editor.addEventListener("input", () => {
+    state.configDraft = { base, text: editor.value };
+    last = null;
+    fill(result, );
+  });
+  editor.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
+    }
+  });
+
+  const render = (r) => {
+    ack.checked = false;
+    fill(result, 
+      r.problems.length
+        ? h("div", { class: "card notice error" }, h("strong", {}, "不能保存："), h("ul", {}, r.problems.map((p) => h("li", {}, p))))
+        : null,
+      r.warnings.length
+        ? h("div", { class: "card notice warn" },
+          h("strong", {}, "这次修改会降低隔离强度："),
+          h("ul", {}, r.warnings.map((w) => h("li", {}, w))),
+          h("label", { class: "row", style: "margin-top:6px" }, ack, "我已了解以上影响，仍要保存"))
+        : null,
+      r.changes.length || !r.problems.length
+        ? h("div", { class: "card" },
+          h("h2", {}, "与正在运行的配置相比"),
+          r.changes.length ? h("ul", { class: "change-list" }, r.changes.map((c) => h("li", {}, c))) : h("div", { class: "muted" }, "没有变化"))
+        : null);
+  };
+
+  async function check() {
+    checkBtn.disabled = true;
+    try {
+      last = await api.post("/api/config/check", { text: editor.value });
+      render(last);
+    } catch (e) {
+      fill(result, h("div", { class: "card notice error" }, e.message));
+    } finally {
+      checkBtn.disabled = false;
+    }
+  }
+
+  async function save() {
+    if (!last) await check();
+    if (!last || last.problems.length) return;
+    if (last.warnings.length && !ack.checked) {
+      toast("请先勾选“我已了解以上影响”", true);
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const r = await api.put("/api/config/source", { text: editor.value, base_sha256: base, acknowledge_warnings: ack.checked });
+      base = r.sha256;
+      state.configDraft = null;
+      last = null;
+      toast(r.changes.length ? `已保存并生效（${r.changes.length} 处修改）` : "没有变化");
+      location.hash = "#/config";
+    } catch (e) {
+      fill(result, h("div", { class: "card notice error" }, `保存失败：\n${e.message}`));
+    } finally {
+      saveBtn.disabled = false;
+    }
+  }
+
+  fill(main(), head,
+    src.in_sync ? null : h("div", { class: "card notice warn" }, "文件内容与正在运行的配置不一致（文件被直接修改过但服务没有重启）。下面的修改对比以正在运行的配置为准，保存后以文件内容为准。"),
+    h("div", { class: "grid-2" },
+      h("div", {},
+        h("div", { class: "card" },
+          h("div", { class: "row", style: "margin-bottom:10px" },
+            h("button", { class: "btn small", onclick: () => { editor.value = src.text; state.configDraft = null; last = null; fill(result, ); } }, "撤销所有修改"),
+            h("span", { class: "spacer" }), checkBtn, saveBtn),
+          editor),
+        result),
+      h("div", { class: "card" },
+        h("h2", {}, "说明"),
+        h("ul", { class: "help-list" },
+          h("li", {}, "保存后立即生效，不需要重启；保存前的版本会备份到数据目录的 config-history 下，每次保存都记入审计日志。"),
+          h("li", {}, "可以在线修改：区域的级别和只进不出、agent 的声明、敏感级别判定规则、主 agent 的自动批准和轮次租约、webhook 触发器、租约和重试次数。"),
+          h("li", {}, "不能在线修改（需要改文件并重启）：data_dir、管理令牌和已有区域的 token_env、coordinator 段的增删和它的 token_env。"),
+          h("li", {}, "新增区域或触发器时，引用的令牌环境变量必须已在编排服务进程中设置、名称以 _TOKEN 或 _SECRET 结尾、值至少 16 个字符且不与其他令牌相同。"),
+          h("li", {}, "有正在运行任务的区域和 agent 不能删除或换区域。"),
+          h("li", {}, "执行器的命令和主 agent 的模型不在这里改，它们保存在各自机器的配置文件里。")))));
+}
+
 // ------------------------------------------------------------------ audit
 
 const AUDIT_LABEL = {
   "workflow.submit": "提交工作流", "workflow.cancel": "取消工作流", "task.assign": "派发任务", "run.complete": "运行结束",
   "run.expired": "租约过期", "artifact.read": "读取产物", "artifact.denied": "拒绝访问", "artifact.download": "下载产物",
+  "config.update": "修改配置", "session.create": "新建对话", "session.message": "发送消息", "plan.propose": "提出计划", "plan.approve": "批准计划", "plan.reject": "拒绝计划",
 };
 
 async function viewAudit() {
@@ -689,6 +943,265 @@ async function viewAudit() {
         h("colgroup", {}, h("col", { style: "width:170px" }), h("col", { style: "width:170px" }), h("col", { style: "width:110px" }), h("col")),
         h("thead", {}, h("tr", {}, ["时间", "执行者", "动作", "详情"].map((t) => h("th", {}, t)))), body)));
   paint();
+}
+
+// ------------------------------------------------------------------ chat with the main agent
+
+const TOOL_LABEL = {
+  list_agents: () => "查看可用的 agent",
+  propose_workflow: (a) => `提交计划「${a.name || ""}」`,
+  get_workflow: (a) => `查看工作流 ${a.workflow_id || ""}`,
+  read_artifact: (a) => `读取产物 ${a.task_id || ""}/${a.name || ""}`,
+  cancel_workflow: (a) => `取消工作流 ${a.workflow_id || ""}`,
+};
+const PLAN_STATUS = { pending: "待批准", approved: "已批准", rejected: "已拒绝" };
+
+async function viewChat(sid) {
+  const [sessions, ov] = await Promise.all([api.get("/api/sessions"), api.get("/api/overview")]);
+  if (!sid && sessions.length) {
+    location.replace(`#/chat/${enc(sessions[0].id)}`);
+    return;
+  }
+  const list = h("div", { class: "chat-list" });
+  const header = h("div", { class: "chat-head" });
+  const thread = h("div", { class: "chat-thread" });
+  const banner = h("div");
+  const input = h("textarea", { class: "chat-input", rows: 2, placeholder: "告诉主 agent 你想完成什么…（Enter 发送，Shift+Enter 换行）" });
+  const send = h("button", { class: "btn primary", onclick: () => submit() }, "发送");
+  input.value = state.chatDraft || "";
+  input.addEventListener("input", () => (state.chatDraft = input.value));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      submit();
+    }
+  });
+
+  main().replaceChildren(h("div", { class: "chat" },
+    h("div", { class: "chat-side" },
+      h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: () => newSession() }, "＋ 新对话"),
+      list),
+    h("div", { class: "chat-main" }, header, banner, thread,
+      h("div", { class: "chat-composer" }, input, send))));
+
+  let session = null;
+  let sig = "";
+
+  async function newSession() {
+    try {
+      const s = await api.post("/api/sessions", {});
+      location.hash = `#/chat/${enc(s.id)}`;
+    } catch (e) { toast(e.message, true); }
+  }
+
+  async function submit() {
+    const text = input.value.trim();
+    if (!text) return;
+    send.disabled = true;
+    try {
+      let target = sid;
+      if (!target) target = (await api.post("/api/sessions", {})).id;
+      session = await api.post(`/api/sessions/${enc(target)}/messages`, { text });
+      input.value = "";
+      state.chatDraft = "";
+      if (target !== sid) {
+        location.hash = `#/chat/${enc(target)}`;
+        return;
+      }
+      paint(true);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      send.disabled = false;
+      input.focus();
+    }
+  }
+
+  function paintList(items) {
+    list.replaceChildren(...(items.length ? items.map((s) => h("a", { class: `chat-item${s.id === sid ? " active" : ""}`, href: `#/chat/${enc(s.id)}` },
+      h("div", { class: "chat-item-title" }, s.title),
+      h("div", { class: "row", style: "gap:6px" },
+        h("span", { class: "muted", style: "font-size:12px" }, fmtTime(s.updated_at)),
+        s.pending_plans ? h("span", { class: "badge s-running" }, `${s.pending_plans} 个计划待批准`) : null,
+        s.thinking ? h("span", { class: "badge" }, "思考中") : null))) : [h("div", { class: "muted", style: "padding:12px 4px;font-size:13px" }, "还没有对话")]));
+  }
+
+  function paint(force) {
+    if (!session) {
+      header.replaceChildren(h("h1", {}, "和主 agent 对话"));
+      thread.replaceChildren(h("div", { class: "empty" },
+        h("p", {}, "主 agent 会理解你的目标，把工作拆成计划交给其他 agent 执行。"),
+        h("p", {}, "每个计划都会先给你审阅，批准后才会派发。")));
+      return;
+    }
+    const newSig = JSON.stringify([session.messages.length, session.plans, session.workflows, session.thinking, session.title, state.rejecting]);
+    paintBanner();
+    if (!force && newSig === sig) return;
+    sig = newSig;
+    header.replaceChildren(h("h1", {}, session.title), h("div", { class: "muted", style: "font-size:12px" }, session.id));
+    const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+    thread.replaceChildren(...renderThread(session, ov, () => refresh(true)));
+    if (atBottom || force) thread.scrollTop = thread.scrollHeight;
+  }
+
+  function paintBanner() {
+    const c = session.coordinator;
+    let msg = null;
+    if (!c.configured) msg = "编排服务没有配置主 agent（server.yaml 里的 coordinator 段），消息不会被处理。";
+    else if (!c.working && (!c.last_seen || session.now - c.last_seen > ONLINE_WINDOW)) msg = "主 agent 进程当前离线，消息会在它上线后处理。";
+    banner.replaceChildren(msg ? h("div", { class: "notice error chat-banner" }, msg) : "");
+  }
+
+  async function refresh(force) {
+    const [items, s] = await Promise.all([api.get("/api/sessions"), sid ? api.get(`/api/sessions/${enc(sid)}`) : null]);
+    paintList(items);
+    if (s) session = s;
+    paint(force);
+  }
+
+  paintList(sessions);
+  await refresh(true);
+  input.focus();
+  schedule(() => refresh(false).catch(() => {}), 2000);
+}
+
+// A small markdown subset (code fences, **bold**, `code`, # headings), built from text nodes only.
+function richText(text) {
+  const inline = (s) => s.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((part) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? h("strong", {}, part.slice(2, -2))
+      : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? h("code", {}, part.slice(1, -1))
+        : part);
+  return text.split(/```[^\n]*\n?([\s\S]*?)```/).map((part, i) =>
+    i % 2 ? h("pre", { class: "box" }, part.replace(/\n$/, ""))
+      : part.split(/^(#{1,6} .*)$/m).map((seg, j) => (j % 2 ? h("strong", {}, seg.replace(/^#+ /, "")) : inline(seg))));
+}
+
+function renderThread(session, ov, refresh) {
+  const results = {};
+  for (const m of session.messages) if (m.role === "tool") results[m.content.tool_call_id] = m.content;
+  const out = [];
+  for (const m of session.messages) {
+    const c = m.content;
+    if (m.role === "user") {
+      out.push(h("div", { class: "msg user" }, h("div", { class: "bubble" }, c.text)));
+    } else if (m.role === "assistant") {
+      if (c.text) {
+        out.push(h("div", { class: "msg agent" },
+          h("div", { class: "who" }, "主 agent"),
+          h("div", { class: `bubble${c.error ? " error" : ""}` }, richText(c.text))));
+      }
+      for (const tc of c.tool_calls || []) out.push(toolLine(tc, results[tc.id]));
+    } else if (m.role === "plan") {
+      const plan = session.plans[c.plan_id];
+      if (plan) out.push(planCard(plan, session, ov, refresh));
+    } else if (m.role === "event") {
+      out.push(h("div", { class: "msg event" },
+        h("div", { class: "event-text" }, c.text),
+        c.workflow_id ? h("a", { href: `#/workflows/${enc(c.workflow_id)}` }, "查看工作流 →") : null));
+    }
+  }
+  if (session.thinking) out.push(h("div", { class: "msg agent" }, h("div", { class: "thinking" }, h("span"), h("span"), h("span"), " 主 agent 正在处理…")));
+  return out;
+}
+
+function toolLine(tc, result) {
+  let args = {};
+  try { args = JSON.parse(tc.arguments || "{}"); } catch (_) { /* show raw */ }
+  const label = (TOOL_LABEL[tc.name] || (() => tc.name))(args);
+  if (tc.name === "propose_workflow") return h("div", { class: "tool-line" }, h("span", { class: "tool-dot" }), label);
+  let body = result ? result.content : "执行中…";
+  try { body = JSON.stringify(JSON.parse(body), null, 2); } catch (_) { /* plain text result */ }
+  return h("details", { class: "tool-line" },
+    h("summary", {}, h("span", { class: "tool-dot" }), label, result ? null : h("span", { class: "muted" }, "（执行中）")),
+    h("pre", { class: "box" }, body.length > 4000 ? body.slice(0, 4000) + "\n…" : body));
+}
+
+function planDestination(level, ov, zones) {
+  if (zones) {
+    if (!zones.length) return h("span", { class: "badge s-failed" }, "没有可执行的区域");
+    return zones.map((name) => {
+      const z = ov.zones.find((x) => x.name === name);
+      return z && z.sealed ? h("span", { class: "badge sealed" }, lockIcon(), `${name} 区（只进不出）`) : h("span", { class: "badge" }, `${name} 区`);
+    });
+  }
+  const sealed = ov.zones.find((z) => z.sealed && rank(level) >= rank(z.min_level) && rank(level) <= rank(z.clearance));
+  if (sealed) return h("span", { class: "badge sealed" }, lockIcon(), `${sealed.name} 区（只进不出）`);
+  const open = ov.zones.find((z) => !z.sealed && rank(level) >= rank(z.min_level) && rank(level) <= rank(z.clearance));
+  return open ? h("span", { class: "badge" }, `${open.name} 区`) : h("span", { class: "badge s-failed" }, "没有可执行的区域");
+}
+
+const rank = (lv) => ["L0", "L1", "L2", "L3"].indexOf(lv);
+
+function planCard(plan, session, ov, refresh) {
+  const wf = plan.workflow_id && session.workflows[plan.workflow_id];
+  const approve = async (btn) => {
+    btn.disabled = true;
+    try { await api.post(`/api/plans/${enc(plan.id)}/approve`); toast("已批准，开始执行"); refresh(); } catch (e) { toast(e.message, true); btn.disabled = false; }
+  };
+  const rejecting = state.rejecting && state.rejecting.plan === plan.id;
+  const reasonBox = h("textarea", { class: "chat-input", rows: 2, placeholder: "拒绝理由（会告诉主 agent，帮助它修改计划）" });
+  if (rejecting) reasonBox.value = state.rejecting.text || "";
+  reasonBox.addEventListener("input", () => (state.rejecting.text = reasonBox.value));
+  const reject = async () => {
+    try {
+      await api.post(`/api/plans/${enc(plan.id)}/reject`, { reason: reasonBox.value });
+      state.rejecting = null;
+      toast("已拒绝，主 agent 会根据理由修改");
+      refresh();
+    } catch (e) { toast(e.message, true); }
+  };
+  const sealedZones = new Set(ov.zones.filter((z) => z.sealed).map((z) => z.name));
+  const toOpen = plan.spec.tasks.filter((t) => {
+    const lv = plan.levels[t.id];
+    return lv.zones ? lv.zones.some((z) => !sealedZones.has(z)) : !ov.zones.some((z) => z.sealed && rank(lv.level) >= rank(z.min_level));
+  });
+  const commands = plan.spec.tasks.reduce((n, t) => n + (t.acceptance || []).length, 0);
+
+  return h("div", { class: `plan plan-${plan.status}` },
+    h("div", { class: "row" },
+      h("strong", {}, `计划：${plan.spec.name}`),
+      h("span", { class: `badge ${plan.status === "pending" ? "s-running" : plan.status === "approved" ? "s-succeeded" : "s-failed"}` }, PLAN_STATUS[plan.status]),
+      h("span", { class: "spacer" }),
+      wf ? h("a", { href: `#/workflows/${enc(plan.workflow_id)}`, class: "row", style: "gap:6px" }, statusBadge(wf.status), "查看工作流 →") : null),
+    plan.explanation ? h("div", { class: "plan-explain" }, plan.explanation) : null,
+    h("table", { class: "plan-table" },
+      h("thead", {}, h("tr", {}, ["任务", "能力", "依赖", "级别", "去向"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, plan.spec.tasks.map((t) => {
+        const lv = plan.levels[t.id];
+        return h("tr", {},
+          h("td", {},
+            h("div", {}, t.title),
+            h("div", { class: "muted", style: "font-size:12px" }, t.id),
+            t.workspace && t.workspace.type !== "none"
+              ? h("div", { class: "muted", style: "font-size:12px" }, `工作区：${{ git: "git 仓库", dir: "目录" }[t.workspace.type] || t.workspace.type} ${t.workspace.source || ""}${t.workspace.ref ? ` @ ${t.workspace.ref}` : ""}`)
+              : null,
+            t.acceptance && t.acceptance.length
+              ? h("div", { class: "plan-cmds" }, h("div", {}, "验收命令（在执行器上以 shell 运行）"), t.acceptance.map((c) => h("code", {}, c)))
+              : null,
+            t.description ? h("details", { class: "plan-desc" }, h("summary", {}, "agent 将收到的完整内容"), h("div", { class: "text-block" }, `${t.title}\n\n${t.description}`)) : null),
+          h("td", {}, t.requires.map((r) => h("span", { class: "chip" }, r))),
+          h("td", {}, t.depends_on.length ? t.depends_on.map((d) => h("span", { class: "chip" }, d)) : h("span", { class: "muted" }, "—")),
+          h("td", { title: lv.reasons.join("\n") }, levelBadge(lv.level, true), h("div", { class: "muted", style: "font-size:11px;margin-top:2px" }, lv.reasons[lv.reasons.length - 1])),
+          h("td", {}, planDestination(lv.level, ov, lv.zones)));
+      }))),
+    plan.status === "pending" ? [
+      toOpen.length
+        ? h("div", { class: "notice sealed", style: "margin-top:10px" },
+          `批准前请确认：${toOpen.length} 个任务会交给普通区 agent，展开“agent 将收到的完整内容”检查其中没有不该外传的信息。`)
+        : null,
+      commands
+        ? h("div", { class: "notice warn", style: "margin-top:10px" }, `计划包含 ${commands} 条由主 agent 编写的验收命令，会在执行器机器上运行，请逐条确认。`)
+        : null,
+      rejecting
+        ? h("div", { style: "margin-top:10px" }, reasonBox,
+          h("div", { class: "row", style: "margin-top:8px" },
+            h("button", { class: "btn danger", onclick: reject }, "确认拒绝"),
+            h("button", { class: "btn", onclick: () => { state.rejecting = null; refresh(); } }, "取消")))
+        : h("div", { class: "row", style: "margin-top:12px" },
+          h("button", { class: "btn primary", onclick: (e) => approve(e.currentTarget) }, "批准并执行"),
+          h("button", { class: "btn", onclick: () => { state.rejecting = { plan: plan.id, text: "" }; refresh(); } }, "拒绝")),
+    ] : null,
+    plan.status === "rejected" && plan.reason ? h("div", { class: "muted", style: "margin-top:8px;font-size:13px" }, `拒绝理由：${plan.reason}`) : null);
 }
 
 // ------------------------------------------------------------------ boot

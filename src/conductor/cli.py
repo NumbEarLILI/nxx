@@ -26,7 +26,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
     from .server import create_app
 
     cfg = ServerConfig.model_validate(load_yaml(args.config))
-    uvicorn.run(create_app(cfg), host=args.host, port=args.port)
+    uvicorn.run(create_app(cfg, config_path=args.config), host=args.host, port=args.port)
 
 
 def cmd_runner(args: argparse.Namespace) -> None:
@@ -34,6 +34,13 @@ def cmd_runner(args: argparse.Namespace) -> None:
 
     cfg = RunnerConfig.model_validate(load_yaml(args.config))
     Runner(cfg).run_forever()
+
+
+def cmd_coordinator(args: argparse.Namespace) -> None:
+    from .coordinator import Coordinator, CoordinatorConfig
+
+    cfg = CoordinatorConfig.model_validate(load_yaml(args.config))
+    Coordinator(cfg).run_forever()
 
 
 def cmd_submit(args: argparse.Namespace) -> None:
@@ -98,6 +105,10 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("runner", help="run a zone runner")
     p.add_argument("--config", required=True)
     p.set_defaults(func=cmd_runner)
+
+    p = sub.add_parser("coordinator", help="run the main agent that talks with users and dispatches work")
+    p.add_argument("--config", required=True)
+    p.set_defaults(func=cmd_coordinator)
 
     for name, func in (("submit", cmd_submit), ("status", cmd_status)):
         p = sub.add_parser(name)

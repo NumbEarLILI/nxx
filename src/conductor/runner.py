@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import tarfile
 import threading
@@ -18,10 +19,12 @@ from pydantic import BaseModel, Field
 from . import workspace
 from .engine import ARTIFACT_NAME_RE
 from .models import TaskSpec
+from .policy import redact_command
 
 log = logging.getLogger("conductor.runner")
 
 SUMMARY_CHARS = 4000
+REPORT_INTERVAL = 60.0
 
 
 class RunnerAgent(BaseModel):
@@ -55,6 +58,7 @@ class Runner:
         self.data_dir = Path(cfg.data_dir).resolve()
         self.local_artifacts = self.data_dir / "artifacts"
         self._active: dict[str, int] = {a: 0 for a in cfg.agents}
+        self._reported_at = float("-inf")
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -69,9 +73,28 @@ class Runner:
             ]
         if not offers:
             return None
-        resp = self.http.post("/api/runner/claim", json={"agents": offers})
+        body: dict[str, Any] = {"agents": offers}
+        due = time.monotonic() - self._reported_at > REPORT_INTERVAL
+        if due:
+            body["report"] = self.report()
+        resp = self.http.post("/api/runner/claim", json=body)
         resp.raise_for_status()
+        if due:
+            self._reported_at = time.monotonic()
         return resp.json()["run"]
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "host": socket.gethostname(),
+            "data_dir": str(self.data_dir),
+            "inherit_env": self.cfg.inherit_env,
+            "workspace_exclude": self.cfg.workspace_exclude,
+            "allowed_sources": self.cfg.allowed_sources,
+            "agents": {
+                aid: {"command": redact_command(a.command), "env_keys": sorted(a.env), "timeout": a.timeout, "slots": a.slots}
+                for aid, a in self.cfg.agents.items()
+            },
+        }
 
     def run_once(self) -> bool:
         run = self.claim()

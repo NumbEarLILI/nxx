@@ -8,28 +8,21 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .conversation import ConversationMixin
+from .errors import Conflict, Invalid, NotFound, PolicyError
 from .levels import allows
-from .models import ServerConfig, TaskSpec, WorkflowSpec
-from .policy import can_execute, classify_workflow
+from .models import CoordinatorReport, RunnerReport, ServerConfig, TaskSpec, WorkflowSpec
+from .policy import BUILTIN_DETECTORS, can_execute, classify_workflow
 from .store import TERMINAL, Store, new_id
 
 ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 MAX_EVENT_TEXT = 8000
 
 
-class PolicyError(Exception):
-    """The request violates an isolation rule (maps to HTTP 403)."""
+__all__ = ["ARTIFACT_NAME_RE", "Conflict", "Engine", "Invalid", "NotFound", "PolicyError"]
 
 
-class NotFound(Exception):
-    pass
-
-
-class Conflict(Exception):
-    pass
-
-
-class Engine:
+class Engine(ConversationMixin):
     def __init__(self, cfg: ServerConfig):
         self.cfg = cfg
         self.data_dir = Path(cfg.data_dir)
@@ -37,42 +30,87 @@ class Engine:
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
         self.store = Store(self.data_dir / "conductor.db")
         self.zone_seen: dict[str, float] = {}
+        self.coordinator_seen: float | None = None
+        self.runner_reports: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.coordinator_report: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------ config view
+
+    def record_runner_report(self, zone_name: str, report: RunnerReport) -> None:
+        self.runner_reports[(zone_name, report.host, report.data_dir)] = {
+            "zone": zone_name,
+            **report.model_dump(),
+            "reported_at": time.time(),
+        }
+
+    def record_coordinator_report(self, report: CoordinatorReport) -> None:
+        self.coordinator_report = {**report.model_dump(), "reported_at": time.time()}
+
+    def busy(self) -> tuple[set[str], set[str]]:
+        rows = self.store.query("SELECT DISTINCT zone, agent_id FROM tasks WHERE status = 'running'")
+        return {r["zone"] for r in rows if r["zone"]}, {r["agent_id"] for r in rows if r["agent_id"]}
+
+    def apply_config(self, cfg: ServerConfig, actor: str, detail: dict[str, Any]) -> None:
+        self.cfg = cfg
+        with self.store.tx() as db:
+            self.store.audit(db, actor, "config.update", **detail)
+
+    def config_view(self) -> dict[str, Any]:
+        """Effective configuration of every process, as far as the server knows it. Contains env var
+        names but never their values."""
+        runners = sorted(self.runner_reports.values(), key=lambda r: (r["zone"], r["host"], r["data_dir"]))
+        provided = {(r["zone"], aid) for r in runners for aid in r["agents"]}
+        declared = {(a.zone, a.id) for a in self.cfg.agents}
+        return {
+            "server": self.cfg.model_dump(mode="json"),
+            "min_levels": {name: self.cfg.min_level(name) for name in self.cfg.zones},
+            "builtin_detectors": [{"name": r.name, "level": r.level} for r in BUILTIN_DETECTORS],
+            "runners": runners,
+            "unprovided_agents": sorted(f"{aid}@{z}" for z, aid in declared - provided),
+            "undeclared_agents": sorted(f"{aid}@{z}" for z, aid in provided - declared),
+            "coordinator": self.coordinator_report,
+            "now": time.time(),
+        }
 
     # ------------------------------------------------------------ workflows
 
     def submit(self, spec: WorkflowSpec, actor: str, source: str = "api") -> dict[str, Any]:
+        with self.store.tx() as db:
+            wf_id = self._insert_workflow(db, spec, actor, source, None)
+        return self.workflow(wf_id)
+
+    def _insert_workflow(self, db: sqlite3.Connection, spec: WorkflowSpec, actor: str, source: str, session_id: str | None) -> str:
         levels = classify_workflow(spec.tasks, self.cfg.classification)
         wf_id = new_id("wf")
         now = time.time()
-        with self.store.tx() as db:
+        db.execute(
+            "INSERT INTO workflows (id, name, status, source, session_id, created_at, updated_at) VALUES (?, ?, 'running', ?, ?, ?, ?)",
+            (wf_id, spec.name, source, session_id, now, now),
+        )
+        for t in spec.tasks:
+            c = levels[t.id]
             db.execute(
-                "INSERT INTO workflows (id, name, status, source, created_at, updated_at) VALUES (?, ?, 'running', ?, ?, ?)",
-                (wf_id, spec.name, source, now, now),
+                "INSERT INTO tasks (workflow_id, id, spec, level, level_reasons, status, max_attempts, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+                (
+                    wf_id,
+                    t.id,
+                    t.model_dump_json(),
+                    c.level,
+                    json.dumps(c.reasons, ensure_ascii=False),
+                    t.max_attempts or self.cfg.max_attempts,
+                    now,
+                ),
             )
-            for t in spec.tasks:
-                c = levels[t.id]
-                db.execute(
-                    "INSERT INTO tasks (workflow_id, id, spec, level, level_reasons, status, max_attempts, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
-                    (
-                        wf_id,
-                        t.id,
-                        t.model_dump_json(),
-                        c.level,
-                        json.dumps(c.reasons, ensure_ascii=False),
-                        t.max_attempts or self.cfg.max_attempts,
-                        now,
-                    ),
-                )
-            self.store.audit(
-                db,
-                actor,
-                "workflow.submit",
-                workflow_id=wf_id,
-                source=source,
-                levels={tid: c.level for tid, c in levels.items()},
-            )
-        return self.workflow(wf_id)
+        self.store.audit(
+            db,
+            actor,
+            "workflow.submit",
+            workflow_id=wf_id,
+            source=source,
+            levels={tid: c.level for tid, c in levels.items()},
+        )
+        return wf_id
 
     def workflow(self, wf_id: str) -> dict[str, Any]:
         wf = self.store.one("SELECT * FROM workflows WHERE id = ?", (wf_id,))
@@ -440,4 +478,7 @@ class Engine:
             final = "succeeded"
         else:
             final = "failed"
+        wf = db.execute("SELECT status, session_id FROM workflows WHERE id = ?", (wf_id,)).fetchone()
         db.execute("UPDATE workflows SET status = ?, updated_at = ? WHERE id = ?", (final, time.time(), wf_id))
+        if wf["session_id"] and wf["status"] == "running":
+            self._notify_workflow_finished(db, wf["session_id"], wf_id, final)

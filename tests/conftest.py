@@ -15,6 +15,7 @@ TOKENS = {
     "TRUSTED_TOKEN": "trusted-secret",
     "GENERAL_TOKEN": "general-secret",
     "HOOK_SECRET": "hook-secret",
+    "COORD_TOKEN": "coord-secret",
 }
 
 
@@ -36,6 +37,7 @@ def server_config(tmp_path: Path, **overrides) -> ServerConfig:
             {"id": "claude-code", "zone": "general", "capabilities": ["code", "docs", "frontend"], "max_concurrency": 2},
         ],
         "classification": {"paths": [{"glob": "secrets/**", "level": "L3"}]},
+        "coordinator": {"token_env": "COORD_TOKEN"},
         "triggers": [
             {
                 "name": "issues",

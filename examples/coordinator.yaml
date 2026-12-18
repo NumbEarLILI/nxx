@@ -1,0 +1,21 @@
+# conductor coordinator --config examples/coordinator.yaml
+# 主 agent：负责和用户对话、拆分任务、调度其他 agent。
+# 它能看到用户在对话里说的所有内容，所以应部署在可信区，只连接公司私有部署的模型服务。
+server: http://127.0.0.1:8700
+token_env: CONDUCTOR_COORDINATOR_TOKEN   # 与 server.yaml 中 coordinator.token_env 对应，且不能与其他令牌相同
+
+model:                                    # 任意 OpenAI 兼容的 /chat/completions 接口，需支持 tools
+  base_url: https://llm.internal.example.com/v1
+  model: qwen2.5-72b-instruct
+  api_key_env: PRIVATE_LLM_API_KEY        # 不需要鉴权时删除此行
+  temperature: 0.2
+  timeout: 300
+  # extra_body: { top_p: 0.9 }            # 原样合并进请求体
+
+poll_interval: 2          # 没有待处理对话时的轮询间隔（秒）
+max_steps: 16             # 每轮最多调用多少次模型
+artifact_chars: 20000     # read_artifact 返回给模型的最大字符数
+
+instructions: |
+  # 追加到系统提示词末尾的团队约定，例如：
+  # 代码仓库默认在 /srv/repos/app；改代码的任务都要加上 acceptance: ["make test"]。
