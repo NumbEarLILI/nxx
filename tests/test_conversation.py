@@ -5,7 +5,7 @@ import pytest
 from conftest import make_runner, server_config
 from fastapi.testclient import TestClient
 
-from conductor.coordinator import EMPTY_REPLY, PLAN_NOT_SUBMITTED, Coordinator, CoordinatorConfig, to_chat_messages
+from conductor.coordinator import DANGLING_REPLY, EMPTY_REPLY, PLAN_NOT_SUBMITTED, Coordinator, CoordinatorConfig, to_chat_messages
 from conductor.server import create_app
 from conductor.store import Store
 
@@ -215,6 +215,19 @@ def test_empty_reply_is_retried(client, admin):
     coordinator(client, script).run_once()
     assert script.seen[1][-1] == {"role": "user", "content": EMPTY_REPLY}
     assert client.get(f"/api/sessions/{sid}", headers=admin).json()["messages"][-1]["content"]["text"] == "你好，需要做什么？"
+
+
+def test_announced_but_missing_tool_call_is_retried(client, admin):
+    sid = new_session(client, admin, "写文档")
+    plan = {"name": "doc", "tasks": [{"id": "a", "title": "a", "requires": ["docs"]}]}
+    script = Script(say("好的，现在提交工作流计划："), call("propose_workflow", **plan), say("请审阅"))
+    coordinator(client, script).run_once()
+    assert script.seen[1][-2:] == [
+        {"role": "assistant", "content": "好的，现在提交工作流计划："},
+        {"role": "user", "content": DANGLING_REPLY},
+    ]
+    session = client.get(f"/api/sessions/{sid}", headers=admin).json()
+    assert len(session["plans"]) == 1 and session["messages"][-1]["content"]["text"] == "请审阅"
 
 
 def test_model_that_never_fixes_its_plan_is_eventually_shown(client, admin):

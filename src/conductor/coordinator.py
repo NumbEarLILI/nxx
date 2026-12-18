@@ -152,6 +152,7 @@ EVENT_HINTS = {
     "plan_rejected": "\n请按理由修改后重新调用 propose_workflow 提交新计划；理由不清楚时先向用户提问。",
     "workflow_finished": "\n请用 get_workflow / read_artifact 查看普通任务的结果，再向用户汇报。",
 }
+DANGLING_REPLY = "[系统] 你说要执行下一步，但没有实际调用工具。需要的话现在就调用；否则直接给用户完整的回复。"
 EMPTY_REPLY = "[系统] 你的上一条回复是空的（工具调用格式可能有误）。请重新回复用户，或用正确的格式调用工具。"
 
 
@@ -197,11 +198,12 @@ class Coordinator:
                 reply = self.llm(messages, TOOLS)
                 calls = reply.get("tool_calls") or []
                 text = (reply.get("content") or "").strip()
-                if not calls and (plan_failed or not text) and nudges < 2:
-                    # Weaker models often announce a fix without resubmitting, or emit a
-                    # malformed tool call that the endpoint drops, leaving an empty reply.
+                dangling = text.endswith((":", "："))
+                if not calls and (plan_failed or not text or dangling) and nudges < 2:
+                    # Weaker models often announce a fix or a tool call ("提交计划：") without making it,
+                    # or emit a malformed tool call that the endpoint drops, leaving an empty reply.
                     nudges += 1
-                    nudge = PLAN_NOT_SUBMITTED if plan_failed else EMPTY_REPLY
+                    nudge = PLAN_NOT_SUBMITTED if plan_failed else DANGLING_REPLY if dangling else EMPTY_REPLY
                     if text:
                         messages.append(assistant_message(text, []))
                     messages.append({"role": "user", "content": nudge})
