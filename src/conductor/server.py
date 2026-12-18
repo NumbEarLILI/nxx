@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import triggers
 from .engine import Conflict, Engine, Invalid, NotFound, PolicyError
-from .models import ServerConfig, WorkflowSpec
+from .models import CoordinatorReport, RunnerReport, ServerConfig, WorkflowSpec
 
 UI_DIR = Path(__file__).with_name("ui")
 
@@ -26,6 +26,11 @@ class Offer(BaseModel):
 
 class ClaimRequest(BaseModel):
     agents: list[Offer]
+    report: RunnerReport | None = None
+
+
+class CoordinatorClaim(BaseModel):
+    report: CoordinatorReport | None = None
 
 
 class Event(BaseModel):
@@ -100,7 +105,9 @@ def _register_chat_routes(app: FastAPI, engine: Engine, admin: Any, coordinator:
     # ---------------------------------------------------------------- coordinator token
 
     @app.post("/api/coordinator/claim")
-    def claim_turn(_: str = Depends(coordinator)) -> dict[str, Any]:
+    def claim_turn(req: CoordinatorClaim | None = None, _: str = Depends(coordinator)) -> dict[str, Any]:
+        if req and req.report:
+            engine.record_coordinator_report(req.report)
         return {"turn": engine.coordinator_claim()}
 
     @app.get("/api/coordinator/catalog")
@@ -214,6 +221,10 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     def overview(_: str = Depends(admin)) -> dict[str, Any]:
         return engine.overview()
 
+    @app.get("/api/config")
+    def config(_: str = Depends(admin)) -> dict[str, Any]:
+        return engine.config_view()
+
     @app.post("/api/workflows")
     async def submit(request: Request, actor: str = Depends(admin)) -> dict[str, Any]:
         body = await request.body()
@@ -271,6 +282,8 @@ def create_app(cfg: ServerConfig) -> FastAPI:
 
     @app.post("/api/runner/claim")
     def claim(req: ClaimRequest, zone_name: str = Depends(zone)) -> dict[str, Any]:
+        if req.report:
+            engine.record_runner_report(zone_name, req.report)
         return {"run": engine.claim(zone_name, [o.model_dump() for o in req.agents])}
 
     @app.post("/api/runner/runs/{run_id}/heartbeat")

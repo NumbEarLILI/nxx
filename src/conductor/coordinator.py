@@ -13,12 +13,17 @@ import logging
 import os
 import signal
 import threading
+import time
 from typing import Any, Callable
 
 import httpx
 from pydantic import BaseModel, Field
 
+from .policy import redact_text
+
 log = logging.getLogger("conductor.coordinator")
+
+REPORT_INTERVAL = 60.0
 
 LLM = Callable[[list[dict[str, Any]], list[dict[str, Any]]], dict[str, Any]]
 
@@ -167,6 +172,21 @@ class Coordinator:
         self.http.headers["Authorization"] = f"Bearer {token}"
         self.llm = llm or OpenAICompatible(cfg.model)
         self._stop = threading.Event()
+        self._reported_at = float("-inf")
+
+    def report(self) -> dict[str, Any]:
+        m = self.cfg.model
+        return {
+            "base_url": redact_text(m.base_url),
+            "model": m.model,
+            "api_key_env": m.api_key_env,
+            "temperature": m.temperature,
+            "timeout": m.timeout,
+            "max_steps": self.cfg.max_steps,
+            "poll_interval": self.cfg.poll_interval,
+            "artifact_chars": self.cfg.artifact_chars,
+            "instructions": self.cfg.instructions,
+        }
 
     # ------------------------------------------------------------ loop
 
@@ -181,8 +201,11 @@ class Coordinator:
             self._stop.wait(self.cfg.poll_interval)
 
     def run_once(self) -> bool:
-        resp = self.http.post("/api/coordinator/claim")
+        due = time.monotonic() - self._reported_at > REPORT_INTERVAL
+        resp = self.http.post("/api/coordinator/claim", json={"report": self.report()} if due else {})
         resp.raise_for_status()
+        if due:
+            self._reported_at = time.monotonic()
         turn = resp.json()["turn"]
         if not turn:
             return False

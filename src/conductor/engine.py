@@ -11,8 +11,8 @@ from typing import Any
 from .conversation import ConversationMixin
 from .errors import Conflict, Invalid, NotFound, PolicyError
 from .levels import allows
-from .models import ServerConfig, TaskSpec, WorkflowSpec
-from .policy import can_execute, classify_workflow
+from .models import CoordinatorReport, RunnerReport, ServerConfig, TaskSpec, WorkflowSpec
+from .policy import BUILTIN_DETECTORS, can_execute, classify_workflow
 from .store import TERMINAL, Store, new_id
 
 ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -31,6 +31,37 @@ class Engine(ConversationMixin):
         self.store = Store(self.data_dir / "conductor.db")
         self.zone_seen: dict[str, float] = {}
         self.coordinator_seen: float | None = None
+        self.runner_reports: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.coordinator_report: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------ config view
+
+    def record_runner_report(self, zone_name: str, report: RunnerReport) -> None:
+        self.runner_reports[(zone_name, report.host, report.data_dir)] = {
+            "zone": zone_name,
+            **report.model_dump(),
+            "reported_at": time.time(),
+        }
+
+    def record_coordinator_report(self, report: CoordinatorReport) -> None:
+        self.coordinator_report = {**report.model_dump(), "reported_at": time.time()}
+
+    def config_view(self) -> dict[str, Any]:
+        """Effective configuration of every process, as far as the server knows it. Contains env var
+        names but never their values."""
+        runners = sorted(self.runner_reports.values(), key=lambda r: (r["zone"], r["host"], r["data_dir"]))
+        provided = {(r["zone"], aid) for r in runners for aid in r["agents"]}
+        declared = {(a.zone, a.id) for a in self.cfg.agents}
+        return {
+            "server": self.cfg.model_dump(mode="json"),
+            "min_levels": {name: self.cfg.min_level(name) for name in self.cfg.zones},
+            "builtin_detectors": [{"name": r.name, "level": r.level} for r in BUILTIN_DETECTORS],
+            "runners": runners,
+            "unprovided_agents": sorted(f"{aid}@{z}" for z, aid in declared - provided),
+            "undeclared_agents": sorted(f"{aid}@{z}" for z, aid in provided - declared),
+            "coordinator": self.coordinator_report,
+            "now": time.time(),
+        }
 
     # ------------------------------------------------------------ workflows
 

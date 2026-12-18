@@ -79,6 +79,36 @@ class TriggerConfig(BaseModel):
     _v = field_validator("name")(_check_id)
 
 
+class RunnerAgentReport(BaseModel):
+    command: list[str] = Field(default_factory=list, max_length=100)
+    env_keys: list[str] = Field(default_factory=list, max_length=100)
+    timeout: int | None = None
+    slots: int | None = None
+
+
+class RunnerReport(BaseModel):
+    """What a runner tells the server about its own (file-based) config. Never env values."""
+
+    host: str = Field("", max_length=255)
+    data_dir: str = Field("", max_length=1000)
+    inherit_env: list[str] = Field(default_factory=list, max_length=200)
+    workspace_exclude: list[str] = Field(default_factory=list, max_length=500)
+    allowed_sources: list[str] = Field(default_factory=list, max_length=500)
+    agents: dict[str, RunnerAgentReport] = Field(default_factory=dict, max_length=100)
+
+
+class CoordinatorReport(BaseModel):
+    base_url: str = Field("", max_length=1000)
+    model: str = Field("", max_length=255)
+    api_key_env: str | None = None
+    temperature: float | None = None
+    timeout: float | None = None
+    max_steps: int | None = None
+    poll_interval: float | None = None
+    artifact_chars: int | None = None
+    instructions: str = Field("", max_length=20000)
+
+
 class CoordinatorAccess(BaseModel):
     token_env: str
     # Plans whose every task is at or below this level start without user approval.

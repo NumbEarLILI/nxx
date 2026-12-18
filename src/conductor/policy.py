@@ -20,6 +20,35 @@ BUILTIN_DETECTORS = [
 ]
 
 
+SECRET_FLAG = re.compile(r"(?i)^-{1,2}[\w-]*(key|token|secret|password|passwd)[\w-]*$")
+URL_USERINFO = re.compile(r"(?<=//)[^/@\s]+@")
+
+
+def redact_text(text: str) -> str:
+    for rule in BUILTIN_DETECTORS:
+        if rule.level == "L3":
+            text = re.sub(rule.pattern, "***", text)
+    return URL_USERINFO.sub("***@", text)
+
+
+def redact_command(args: list[str]) -> list[str]:
+    """Hide secrets in a command line before it is shown anywhere (`--api-key X`, `token=X`, URLs with userinfo)."""
+    out: list[str] = []
+    hide_next = False
+    for arg in args:
+        if hide_next:
+            out.append("***")
+            hide_next = False
+            continue
+        flag, eq, _ = arg.partition("=")
+        if eq and SECRET_FLAG.match(flag):
+            out.append(f"{flag}=***")
+            continue
+        hide_next = bool(SECRET_FLAG.match(arg))
+        out.append(redact_text(arg))
+    return out
+
+
 PATH_TOKEN = re.compile(r"[\w.\-*/~]*/[\w.\-*/~]*|[\w\-]+\.[\w\-]+", re.ASCII)
 
 

@@ -216,6 +216,7 @@ async function route() {
     else if (view === "workflows") await viewWorkflows();
     else if (view === "submit") viewSubmit();
     else if (view === "agents") await viewAgents();
+    else if (view === "config") await viewConfig();
     else if (view === "audit") await viewAudit();
     else await viewChat(arg ? decodeURIComponent(arg) : null);
   } catch (e) {
@@ -650,6 +651,140 @@ function zoneCard(z, ov) {
       h("div", { class: "k" }, "最低接收"), h("div", {}, `${z.min_level}${z.sealed ? "（避免普通任务占用可信容量）" : ""}`),
       h("div", { class: "k" }, "模型服务"), h("div", {}, z.model_endpoints.length ? z.model_endpoints.map((e) => h("div", { class: "endpoint", title: e }, e)) : "—")),
     z.sealed ? h("div", { class: "notice sealed" }, "该区域的产物、日志和摘要不会上传到编排服务。") : null);
+}
+
+// ------------------------------------------------------------------ configuration (read-only)
+
+async function viewConfig() {
+  const c = await api.get("/api/config");
+  const srv = c.server;
+  const from = (file) => h("span", { class: "muted", style: "font-weight:400;font-size:12px;margin-left:8px" }, `来自 ${file}`);
+  const chips = (list, empty = "—") => (list && list.length ? list.map((x) => h("span", { class: "chip" }, x)) : h("span", { class: "muted" }, empty));
+  const kv = (pairs) => h("div", { class: "kv" }, pairs.map(([k, v]) => [h("div", { class: "k" }, k), h("div", {}, v === null || v === undefined || v === "" ? "—" : v)]));
+  const cmd = (args) => h("code", { class: "cmd" }, args.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(" "));
+
+  const provided = {};
+  for (const r of c.runners) for (const [id, a] of Object.entries(r.agents)) (provided[`${id}@${r.zone}`] ||= []).push({ runner: r, agent: a });
+  const agentRows = srv.agents.map((a) => ({ ...a, declared: true }));
+  for (const key of c.undeclared_agents) {
+    const [id, zone] = key.split("@");
+    agentRows.push({ id, zone, capabilities: [], max_concurrency: null, declared: false });
+  }
+
+  main().replaceChildren(
+    h("div", { class: "page-head" },
+      h("div", {}, h("h1", {}, "配置"),
+        h("div", { class: "sub" }, "只读。配置保存在各进程的 YAML 文件中，修改后重启对应进程生效；环境变量只显示名称，不显示值。")),
+      h("button", { class: "btn", onclick: route }, "刷新")),
+    c.unprovided_agents.length
+      ? h("div", { class: "card notice warn" }, `服务端声明了、但没有执行器提供的 agent：${c.unprovided_agents.join("、")}。派给它们的任务会一直排队；执行器启动后 1 分钟内会上报配置。`)
+      : null,
+    c.undeclared_agents.length
+      ? h("div", { class: "card notice error" }, `执行器提供了、但服务端没有声明的 agent：${c.undeclared_agents.join("、")}。这些执行器的认领会被拒绝，请在 server.yaml 的 agents 中声明，或从执行器配置中删除。`)
+      : null,
+
+    h("div", { class: "card" },
+      h("h2", {}, "Agent", from("server.yaml（区域、能力、并发）与执行器配置（命令）")),
+      h("table", { class: "config-table" },
+        h("thead", {}, h("tr", {}, ["Agent", "区域", "能力", "并发", "执行命令（执行器上报）"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, agentRows.map((a) => {
+          const impls = provided[`${a.id}@${a.zone}`] || [];
+          return h("tr", {},
+            h("td", {}, h("strong", {}, a.id), a.declared ? null : h("div", { class: "badge s-failed", style: "margin-top:4px" }, "服务端未声明")),
+            h("td", {}, a.zone),
+            h("td", {}, chips(a.capabilities)),
+            h("td", {}, a.max_concurrency ?? "—"),
+            h("td", {}, impls.length
+              ? impls.map(({ runner, agent }) => h("div", { class: "impl" },
+                cmd(agent.command),
+                h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
+                  `${runner.host} · 槽位 ${agent.slots} · 超时 ${agent.timeout}s`,
+                  agent.env_keys.length ? ` · 额外环境变量 ${agent.env_keys.join(", ")}` : "")))
+              : h("span", { class: "muted" }, "没有执行器提供")));
+        })))),
+
+    h("div", { class: "card" },
+      h("h2", {}, "区域", from("server.yaml")),
+      h("table", { class: "config-table" },
+        h("thead", {}, h("tr", {}, ["区域", "最高可处理", "最低接收", "只进不出", "执行器令牌", "模型服务（审计用）"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, Object.entries(srv.zones).map(([name, z]) => h("tr", {},
+          h("td", {}, h("strong", {}, name)),
+          h("td", {}, levelBadge(z.clearance, true)),
+          h("td", {}, levelBadge(c.min_levels[name], true), z.min_level ? null : h("span", { class: "muted", style: "font-size:12px" }, " 自动")),
+          h("td", {}, z.sealed ? sealedBadge() : "否"),
+          h("td", {}, h("code", {}, z.token_env)),
+          h("td", {}, chips(z.model_endpoints))))))),
+
+    h("div", { class: "card" },
+      h("h2", {}, "执行器", from("各执行器的 runner yaml")),
+      c.runners.length
+        ? h("div", { class: "runner-grid" }, c.runners.map((r) => h("div", { class: "runner-box" },
+          h("div", { class: "row" }, h("strong", {}, `${r.zone} 区`), h("span", { class: "muted" }, r.host)),
+          kv([
+            ["数据目录", h("code", {}, r.data_dir)],
+            ["最后上报", ago(r.reported_at, c.now)],
+            ["允许的来源", chips(r.allowed_sources, "不限制")],
+            ["工作区剔除", chips(r.workspace_exclude, "无")],
+            ["透传环境变量", chips(r.inherit_env)],
+          ]))))
+        : h("div", { class: "muted" }, "还没有执行器上报配置。执行器启动后 1 分钟内会上报。")),
+
+    h("div", { class: "card" },
+      h("h2", {}, "主 agent", from("server.yaml 的 coordinator 与 coordinator.yaml")),
+      srv.coordinator
+        ? h("div", { class: "two-col" },
+          h("div", {}, h("h3", {}, "编排服务侧"), kv([
+            ["令牌环境变量", h("code", {}, srv.coordinator.token_env)],
+            ["自动批准", srv.coordinator.auto_approve_max_level ? `所有任务 ≤ ${srv.coordinator.auto_approve_max_level} 且不含验收命令时` : "不自动批准，一律人工批准"],
+            ["轮次租约", `${srv.coordinator.turn_lease_seconds} 秒`],
+          ])),
+          h("div", {}, h("h3", {}, "主 agent 进程（上报）"), c.coordinator
+            ? kv([
+              ["模型", h("strong", {}, c.coordinator.model)],
+              ["模型服务地址", h("code", {}, c.coordinator.base_url)],
+              ["密钥环境变量", c.coordinator.api_key_env ? h("code", {}, c.coordinator.api_key_env) : "不需要"],
+              ["温度 / 超时", `${c.coordinator.temperature} / ${c.coordinator.timeout}s`],
+              ["每轮最多步数", c.coordinator.max_steps],
+              ["最后上报", ago(c.coordinator.reported_at, c.now)],
+              ["团队约定", c.coordinator.instructions.trim() ? h("pre", { class: "box" }, c.coordinator.instructions.trim()) : null],
+            ])
+            : h("div", { class: "muted" }, "主 agent 进程还没有上报配置（未启动，或启动后不到 1 分钟）。")))
+        : h("div", { class: "muted" }, "未配置主 agent：在 server.yaml 中添加 coordinator 段后，对话页才可用。")),
+
+    h("div", { class: "card" },
+      h("h2", {}, "敏感级别判定规则", from("server.yaml 的 classification")),
+      h("div", { class: "muted", style: "margin-bottom:10px;font-size:13px" }, "规则只会上调任务级别。路径规则同时匹配 paths 字段和标题、描述、验收命令中出现的路径。"),
+      h("table", { class: "config-table" },
+        h("thead", {}, h("tr", {}, ["类型", "规则", "级别"].map((t) => h("th", {}, t)))),
+        h("tbody", {},
+          srv.classification.paths.map((r) => h("tr", {}, h("td", {}, "路径"), h("td", {}, h("code", {}, r.glob)), h("td", {}, levelBadge(r.level, true)))),
+          srv.classification.content.map((r) => h("tr", {}, h("td", {}, `内容：${r.name}`), h("td", {}, h("code", {}, r.pattern)), h("td", {}, levelBadge(r.level, true)))),
+          srv.classification.builtin_detectors
+            ? c.builtin_detectors.map((r) => h("tr", {}, h("td", {}, "内置检测"), h("td", {}, r.name), h("td", {}, levelBadge(r.level, true))))
+            : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "内置检测已关闭"))))),
+
+    h("div", { class: "card" },
+      h("h2", {}, "Webhook 触发器", from("server.yaml 的 triggers")),
+      srv.triggers.length
+        ? srv.triggers.map((t) => h("div", { class: "runner-box", style: "margin-bottom:10px" },
+          kv([
+            ["名称 / 地址", h("code", {}, `${t.name}  →  POST /api/hooks/${t.name}`)],
+            ["签名密钥环境变量", h("code", {}, t.secret_env)],
+            ["触发条件", chips(Object.entries(t.when).map(([k, v]) => `${k} = ${v}`), "任何请求")],
+            ["生成的工作流", h("pre", { class: "box" }, JSON.stringify(t.workflow, null, 2))],
+          ])))
+        : h("div", { class: "muted" }, "没有配置触发器。")),
+
+    h("div", { class: "card" },
+      h("h2", {}, "基本设置", from("server.yaml")),
+      kv([
+        ["数据目录", h("code", {}, srv.data_dir)],
+        ["管理令牌环境变量", h("code", {}, srv.admin_token_env)],
+        ["任务租约", `${srv.lease_seconds} 秒（执行器失联超过该时长，任务重新排队）`],
+        ["最大尝试次数", srv.max_attempts],
+      ]),
+      h("details", { style: "margin-top:12px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "完整服务端配置（JSON）"),
+        h("pre", { class: "box" }, JSON.stringify(srv, null, 2)))));
 }
 
 // ------------------------------------------------------------------ audit
