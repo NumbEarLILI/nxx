@@ -5,7 +5,7 @@ import pytest
 from conftest import make_runner, server_config
 from fastapi.testclient import TestClient
 
-from conductor.coordinator import PLAN_NOT_SUBMITTED, Coordinator, CoordinatorConfig, to_chat_messages
+from conductor.coordinator import EMPTY_REPLY, PLAN_NOT_SUBMITTED, Coordinator, CoordinatorConfig, to_chat_messages
 from conductor.server import create_app
 from conductor.store import Store
 
@@ -179,6 +179,14 @@ def test_invalid_plan_is_reported_back_to_model(client, admin):
     texts = [m["content"].get("text") for m in session["messages"] if m["role"] == "assistant"]
     assert "已修正，请批准" not in texts and texts[-1] == "请审阅计划"
     assert [p["spec"]["name"] for p in session["plans"].values()] == ["good"]
+
+
+def test_empty_reply_is_retried(client, admin):
+    sid = new_session(client, admin, "你好")
+    script = Script(say(""), say("你好，需要做什么？"))
+    coordinator(client, script).run_once()
+    assert script.seen[1][-1] == {"role": "user", "content": EMPTY_REPLY}
+    assert client.get(f"/api/sessions/{sid}", headers=admin).json()["messages"][-1]["content"]["text"] == "你好，需要做什么？"
 
 
 def test_model_that_never_fixes_its_plan_is_eventually_shown(client, admin):

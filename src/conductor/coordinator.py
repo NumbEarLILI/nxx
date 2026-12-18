@@ -148,6 +148,7 @@ PLAN_NOT_SUBMITTED = (
     "[系统] 你最近一次调用 propose_workflow 失败了，计划没有提交，用户界面上看不到任何计划。"
     "请根据错误信息修正后再次调用 propose_workflow；确实无法修正时，如实告诉用户计划提交失败及原因。"
 )
+EMPTY_REPLY = "[系统] 你的上一条回复是空的（工具调用格式可能有误）。请重新回复用户，或用正确的格式调用工具。"
 
 
 class Coordinator:
@@ -192,10 +193,14 @@ class Coordinator:
                 reply = self.llm(messages, TOOLS)
                 calls = reply.get("tool_calls") or []
                 text = (reply.get("content") or "").strip()
-                if not calls and plan_failed and nudges < 2:
-                    # Weaker models often announce a fix and ask for approval without resubmitting.
+                if not calls and (plan_failed or not text) and nudges < 2:
+                    # Weaker models often announce a fix without resubmitting, or emit a
+                    # malformed tool call that the endpoint drops, leaving an empty reply.
                     nudges += 1
-                    messages += [assistant_message(text, []), {"role": "user", "content": PLAN_NOT_SUBMITTED}]
+                    nudge = PLAN_NOT_SUBMITTED if plan_failed else EMPTY_REPLY
+                    if text:
+                        messages.append(assistant_message(text, []))
+                    messages.append({"role": "user", "content": nudge})
                     continue
                 if not calls:
                     self._post(sid, turn_id, [{"role": "assistant", "content": {"text": text or "（没有回复内容）"}}])
