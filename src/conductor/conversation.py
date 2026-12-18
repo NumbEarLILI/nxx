@@ -14,10 +14,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .errors import Conflict, NotFound, PolicyError
+from .errors import Conflict, Invalid, NotFound, PolicyError
 from .levels import rank
-from .models import WorkflowSpec
-from .policy import classify_workflow
+from .models import WorkflowSpec, topo_order
+from .policy import can_execute, classify_workflow
 from .store import new_id
 
 if TYPE_CHECKING:
@@ -83,6 +83,7 @@ class ConversationMixin:
             "coordinator": {
                 "configured": self.cfg.coordinator is not None,
                 "last_seen": self.coordinator_seen,
+                "working": bool(sess["turn_lease_expires"] and sess["turn_lease_expires"] > now),
                 "auto_approve_max_level": self.cfg.coordinator.auto_approve_max_level if self.cfg.coordinator else None,
             },
             "now": now,
@@ -99,7 +100,8 @@ class ConversationMixin:
                 raise NotFound(sid)
             self._add_message(db, sid, "user", {"text": text}, now)
             if sess["title"] == DEFAULT_TITLE:
-                db.execute("UPDATE sessions SET title = ? WHERE id = ?", (text.splitlines()[0][:40], sid))
+                first = text.splitlines()[0]
+                db.execute("UPDATE sessions SET title = ? WHERE id = ?", (first if len(first) <= 40 else first[:39] + "…", sid))
             db.execute("UPDATE sessions SET pending_turn = 1 WHERE id = ?", (sid,))
             self.store.audit(db, actor, "session.message", session_id=sid)
         return self.session(sid)
@@ -158,7 +160,18 @@ class ConversationMixin:
     def coordinator_propose(self, sid: str, turn_id: str, spec: WorkflowSpec, explanation: str) -> dict[str, Any]:
         assert self.cfg.coordinator is not None
         levels = classify_workflow(spec.tasks, self.cfg.classification)
-        level_view = {tid: {"level": c.level, "reasons": c.reasons} for tid, c in levels.items()}
+        routes = self._routes(spec, {tid: c.level for tid, c in levels.items()})
+        problems = []
+        for task in spec.tasks:
+            if not routes[task.id]:
+                caps = sorted({c for a in self.cfg.agents for c in a.capabilities})
+                problems.append(
+                    f"任务 {task.id} 没有能执行它的 agent（级别 {levels[task.id].level}，需要能力 {task.requires}）。"
+                    f"requires 只能从这些能力中选：{caps}；也检查级别是否超出所有区域的上限。"
+                )
+        if problems:
+            raise Invalid(*problems)
+        level_view = {tid: {"level": c.level, "reasons": c.reasons, "zones": routes[tid]} for tid, c in levels.items()}
         now = time.time()
         plan_id = new_id("plan")
         with self.store.tx() as db:
@@ -258,6 +271,26 @@ class ConversationMixin:
             raise Conflict("turn is no longer active")
         assert self.cfg.coordinator is not None
         db.execute("UPDATE sessions SET turn_lease_expires = ? WHERE id = ?", (now + self.cfg.coordinator.turn_lease_seconds, sid))
+
+    def _routes(self, spec: WorkflowSpec, levels: dict[str, str]) -> dict[str, list[str]]:
+        """Zones each task could be dispatched to, mirroring the claim-time rules."""
+        routes: dict[str, list[str]] = {}
+        for task in topo_order(spec.tasks):
+            sealed_src = {
+                routes[s][0] for s in task.input_tasks if len(routes[s]) == 1 and self.cfg.zones[routes[s][0]].sealed
+            }
+            if len(sealed_src) > 1:
+                routes[task.id] = []
+                continue
+            pinned = sealed_src.pop() if sealed_src else None
+            routes[task.id] = sorted(
+                {
+                    a.zone
+                    for a in self.cfg.agents
+                    if can_execute(task, levels[task.id], a, a.zone, self.cfg.zones[a.zone], self.cfg.min_level(a.zone), pinned)
+                }
+            )
+        return routes
 
     @staticmethod
     def _session_workflow(db: sqlite3.Connection, sid: str, wf_id: str) -> None:

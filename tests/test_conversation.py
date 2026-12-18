@@ -75,6 +75,7 @@ def test_full_conversation_loop(client, admin, tmp_path):
     assert {a["id"] for a in agents["agents"]} == {"opencode-private", "claude-code"}
     proposal = json.loads(script.seen[2][-1]["content"])
     assert proposal["status"] == "pending" and proposal["levels"]["rotate"]["level"] == "L3"
+    assert proposal["levels"]["rotate"]["zones"] == ["trusted"] and proposal["levels"]["notes"]["zones"] == ["general"]
 
     session = client.get(f"/api/sessions/{sid}", headers=admin).json()
     assert [m["role"] for m in session["messages"]] == ["user", "assistant", "tool", "assistant", "plan", "tool", "assistant"]
@@ -145,7 +146,31 @@ def test_rejection_gives_coordinator_a_new_turn(client, admin):
 
     script = Script(say("好的，去掉密钥任务。"))
     coordinator(client, script).run_once()
-    assert script.seen[0][-1]["content"] == "[系统通知] 用户拒绝了计划「发布说明与密钥轮换」。理由：先不要动密钥"
+    notice = script.seen[0][-1]["content"]
+    assert notice.startswith("[系统通知] 用户拒绝了计划「发布说明与密钥轮换」。理由：先不要动密钥\n") and "propose_workflow" in notice
+    shown = client.get(f"/api/sessions/{sid}", headers=admin).json()["messages"]
+    assert not any("propose_workflow" in m["content"].get("text", "") for m in shown if m["role"] == "event")
+
+
+def test_infeasible_plan_is_rejected_with_reasons(client, admin):
+    sid = new_session(client, admin, "x")
+    bad = {"name": "bad", "tasks": [{"id": "a", "title": "a", "requires": ["L0"]}, {"id": "b", "title": "b", "requires": ["docs"]}]}
+    script = Script(call("propose_workflow", **bad), say("我无法完成"), say("我无法完成"), say("计划提交失败"))
+    coordinator(client, script).run_once()
+    result = json.loads(script.seen[1][-1]["content"])
+    [problem] = result["details"]
+    assert "任务 a" in problem["msg"] and "docs" in problem["msg"]
+    assert client.get(f"/api/sessions/{sid}", headers=admin).json()["plans"] == {}
+
+
+def test_session_reports_coordinator_working_and_truncates_title(client, admin):
+    sid = new_session(client, admin, "很长的标题" * 20)
+    session = client.get(f"/api/sessions/{sid}", headers=admin).json()
+    assert len(session["title"]) == 40 and session["title"].endswith("…")
+    assert session["coordinator"]["working"] is False
+    client.post("/api/coordinator/claim", headers=COORD)
+    session = client.get(f"/api/sessions/{sid}", headers=admin).json()
+    assert session["coordinator"]["working"] is True and session["coordinator"]["last_seen"]
 
 
 def test_auto_approve_only_within_limit(tmp_path, admin):

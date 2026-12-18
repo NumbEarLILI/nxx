@@ -148,6 +148,10 @@ PLAN_NOT_SUBMITTED = (
     "[系统] 你最近一次调用 propose_workflow 失败了，计划没有提交，用户界面上看不到任何计划。"
     "请根据错误信息修正后再次调用 propose_workflow；确实无法修正时，如实告诉用户计划提交失败及原因。"
 )
+EVENT_HINTS = {
+    "plan_rejected": "\n请按理由修改后重新调用 propose_workflow 提交新计划；理由不清楚时先向用户提问。",
+    "workflow_finished": "\n请用 get_workflow / read_artifact 查看普通任务的结果，再向用户汇报。",
+}
 EMPTY_REPLY = "[系统] 你的上一条回复是空的（工具调用格式可能有误）。请重新回复用户，或用正确的格式调用工具。"
 
 
@@ -333,7 +337,7 @@ def to_chat_messages(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if m["role"] == "user":
             out.append({"role": "user", "content": c["text"]})
         elif m["role"] == "event":
-            out.append({"role": "user", "content": f"[系统通知] {c['text']}"})
+            out.append({"role": "user", "content": f"[系统通知] {c['text']}{EVENT_HINTS.get(c.get('kind'), '')}"})
         elif m["role"] == "assistant":
             calls = [tc for tc in c.get("tool_calls") or [] if tc["id"] in answered]
             if not calls and not c.get("text"):

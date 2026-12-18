@@ -796,7 +796,7 @@ async function viewChat(sid) {
     const c = session.coordinator;
     let msg = null;
     if (!c.configured) msg = "编排服务没有配置主 agent（server.yaml 里的 coordinator 段），消息不会被处理。";
-    else if (!c.last_seen || session.now - c.last_seen > ONLINE_WINDOW) msg = "主 agent 进程当前离线，消息会在它上线后处理。";
+    else if (!c.working && (!c.last_seen || session.now - c.last_seen > ONLINE_WINDOW)) msg = "主 agent 进程当前离线，消息会在它上线后处理。";
     banner.replaceChildren(msg ? h("div", { class: "notice error chat-banner" }, msg) : "");
   }
 
@@ -813,6 +813,17 @@ async function viewChat(sid) {
   schedule(() => refresh(false).catch(() => {}), 2000);
 }
 
+// A small markdown subset (code fences, **bold**, `code`, # headings), built from text nodes only.
+function richText(text) {
+  const inline = (s) => s.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((part) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4 ? h("strong", {}, part.slice(2, -2))
+      : part.startsWith("`") && part.endsWith("`") && part.length > 2 ? h("code", {}, part.slice(1, -1))
+        : part);
+  return text.split(/```[^\n]*\n?([\s\S]*?)```/).map((part, i) =>
+    i % 2 ? h("pre", { class: "box" }, part.replace(/\n$/, ""))
+      : part.split(/^(#{1,6} .*)$/m).map((seg, j) => (j % 2 ? h("strong", {}, seg.replace(/^#+ /, "")) : inline(seg))));
+}
+
 function renderThread(session, ov, refresh) {
   const results = {};
   for (const m of session.messages) if (m.role === "tool") results[m.content.tool_call_id] = m.content;
@@ -825,7 +836,7 @@ function renderThread(session, ov, refresh) {
       if (c.text) {
         out.push(h("div", { class: "msg agent" },
           h("div", { class: "who" }, "主 agent"),
-          h("div", { class: `bubble${c.error ? " error" : ""}` }, c.text)));
+          h("div", { class: `bubble${c.error ? " error" : ""}` }, richText(c.text))));
       }
       for (const tc of c.tool_calls || []) out.push(toolLine(tc, results[tc.id]));
     } else if (m.role === "plan") {
@@ -852,7 +863,14 @@ function toolLine(tc, result) {
     h("pre", { class: "box" }, body.length > 4000 ? body.slice(0, 4000) + "\n…" : body));
 }
 
-function planDestination(level, ov) {
+function planDestination(level, ov, zones) {
+  if (zones) {
+    if (!zones.length) return h("span", { class: "badge s-failed" }, "没有可执行的区域");
+    return zones.map((name) => {
+      const z = ov.zones.find((x) => x.name === name);
+      return z && z.sealed ? h("span", { class: "badge sealed" }, lockIcon(), `${name} 区（只进不出）`) : h("span", { class: "badge" }, `${name} 区`);
+    });
+  }
   const sealed = ov.zones.find((z) => z.sealed && rank(level) >= rank(z.min_level) && rank(level) <= rank(z.clearance));
   if (sealed) return h("span", { class: "badge sealed" }, lockIcon(), `${sealed.name} 区（只进不出）`);
   const open = ov.zones.find((z) => !z.sealed && rank(level) >= rank(z.min_level) && rank(level) <= rank(z.clearance));
@@ -879,7 +897,11 @@ function planCard(plan, session, ov, refresh) {
       refresh();
     } catch (e) { toast(e.message, true); }
   };
-  const toOpen = plan.spec.tasks.filter((t) => !ov.zones.some((z) => z.sealed && rank(plan.levels[t.id].level) >= rank(z.min_level)));
+  const sealedZones = new Set(ov.zones.filter((z) => z.sealed).map((z) => z.name));
+  const toOpen = plan.spec.tasks.filter((t) => {
+    const lv = plan.levels[t.id];
+    return lv.zones ? lv.zones.some((z) => !sealedZones.has(z)) : !ov.zones.some((z) => z.sealed && rank(lv.level) >= rank(z.min_level));
+  });
   const commands = plan.spec.tasks.reduce((n, t) => n + (t.acceptance || []).length, 0);
 
   return h("div", { class: `plan plan-${plan.status}` },
@@ -907,7 +929,7 @@ function planCard(plan, session, ov, refresh) {
           h("td", {}, t.requires.map((r) => h("span", { class: "chip" }, r))),
           h("td", {}, t.depends_on.length ? t.depends_on.map((d) => h("span", { class: "chip" }, d)) : h("span", { class: "muted" }, "—")),
           h("td", { title: lv.reasons.join("\n") }, levelBadge(lv.level, true), h("div", { class: "muted", style: "font-size:11px;margin-top:2px" }, lv.reasons[lv.reasons.length - 1])),
-          h("td", {}, planDestination(lv.level, ov)));
+          h("td", {}, planDestination(lv.level, ov, lv.zones)));
       }))),
     plan.status === "pending" ? [
       toOpen.length

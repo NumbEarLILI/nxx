@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .conversation import ConversationMixin
-from .errors import Conflict, NotFound, PolicyError
+from .errors import Conflict, Invalid, NotFound, PolicyError
 from .levels import allows
 from .models import ServerConfig, TaskSpec, WorkflowSpec
 from .policy import can_execute, classify_workflow
@@ -19,7 +19,7 @@ ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 MAX_EVENT_TEXT = 8000
 
 
-__all__ = ["ARTIFACT_NAME_RE", "Conflict", "Engine", "NotFound", "PolicyError"]
+__all__ = ["ARTIFACT_NAME_RE", "Conflict", "Engine", "Invalid", "NotFound", "PolicyError"]
 
 
 class Engine(ConversationMixin):

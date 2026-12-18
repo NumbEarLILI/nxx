@@ -8,3 +8,7 @@ class NotFound(Exception):
 
 class Conflict(Exception):
     pass
+
+
+class Invalid(Exception):
+    """Well-formed but unusable input (maps to HTTP 422); args are human-readable problems."""

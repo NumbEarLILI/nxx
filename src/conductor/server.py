@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hmac
+import time
 import json
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from . import triggers
-from .engine import Conflict, Engine, NotFound, PolicyError
+from .engine import Conflict, Engine, Invalid, NotFound, PolicyError
 from .models import ServerConfig, WorkflowSpec
 
 UI_DIR = Path(__file__).with_name("ui")
@@ -165,6 +166,10 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     async def _conflict(_: Request, exc: Conflict) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
+    @app.exception_handler(Invalid)
+    async def _invalid(_: Request, exc: Invalid) -> JSONResponse:
+        return JSONResponse({"detail": [{"msg": m} for m in exc.args]}, status_code=422)
+
     def admin(request: Request) -> str:
         if not hmac.compare_digest(_bearer(request), admin_token):
             raise HTTPException(401, "invalid admin token")
@@ -182,6 +187,7 @@ def create_app(cfg: ServerConfig) -> FastAPI:
             raise HTTPException(404, "coordinator is not configured")
         if not hmac.compare_digest(_bearer(request), coordinator_token):
             raise HTTPException(401, "invalid coordinator token")
+        engine.coordinator_seen = time.time()
         return "coordinator"
 
     def parse_workflow(data: Any) -> WorkflowSpec:
