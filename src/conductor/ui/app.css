@@ -273,7 +273,7 @@ code.cmd { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, mon
 .impl + .impl { margin-top: 10px; }
 .runner-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }
 .runner-box { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
-.runner-box .kv, .two-col .kv { grid-template-columns: 110px 1fr; margin: 10px 0 0; }
+.kv.config-kv { grid-template-columns: 130px 1fr; margin: 10px 0 0; }
 .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }
 .two-col h3 { font-size: 13px; margin: 0; color: var(--muted); font-weight: 600; }
 .kv code { font-size: 12px; word-break: break-all; }

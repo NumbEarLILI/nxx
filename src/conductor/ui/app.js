@@ -660,7 +660,7 @@ async function viewConfig() {
   const srv = c.server;
   const from = (file) => h("span", { class: "muted", style: "font-weight:400;font-size:12px;margin-left:8px" }, `来自 ${file}`);
   const chips = (list, empty = "—") => (list && list.length ? list.map((x) => h("span", { class: "chip" }, x)) : h("span", { class: "muted" }, empty));
-  const kv = (pairs) => h("div", { class: "kv" }, pairs.map(([k, v]) => [h("div", { class: "k" }, k), h("div", {}, v === null || v === undefined || v === "" ? "—" : v)]));
+  const kv = (pairs) => h("div", { class: "kv config-kv" }, pairs.map(([k, v]) => [h("div", { class: "k" }, k), h("div", {}, v === null || v === undefined || v === "" ? "—" : v)]));
   const cmd = (args) => h("code", { class: "cmd" }, args.map((a) => (/[\s"']/.test(a) ? JSON.stringify(a) : a)).join(" "));
 
   const provided = {};
@@ -671,7 +671,8 @@ async function viewConfig() {
     agentRows.push({ id, zone, capabilities: [], max_concurrency: null, declared: false });
   }
 
-  main().replaceChildren(
+  main().replaceChildren();
+  append(main(), [
     h("div", { class: "page-head" },
       h("div", {}, h("h1", {}, "配置"),
         h("div", { class: "sub" }, "只读。配置保存在各进程的 YAML 文件中，修改后重启对应进程生效；环境变量只显示名称，不显示值。")),
@@ -698,7 +699,7 @@ async function viewConfig() {
               ? impls.map(({ runner, agent }) => h("div", { class: "impl" },
                 cmd(agent.command),
                 h("div", { class: "muted", style: "font-size:12px;margin-top:4px" },
-                  `${runner.host} · 槽位 ${agent.slots} · 超时 ${agent.timeout}s`,
+                  `主机 ${runner.host} · 槽位 ${agent.slots} · 超时 ${agent.timeout}s`,
                   agent.env_keys.length ? ` · 额外环境变量 ${agent.env_keys.join(", ")}` : "")))
               : h("span", { class: "muted" }, "没有执行器提供")));
         })))),
@@ -719,7 +720,7 @@ async function viewConfig() {
       h("h2", {}, "执行器", from("各执行器的 runner yaml")),
       c.runners.length
         ? h("div", { class: "runner-grid" }, c.runners.map((r) => h("div", { class: "runner-box" },
-          h("div", { class: "row" }, h("strong", {}, `${r.zone} 区`), h("span", { class: "muted" }, r.host)),
+          h("div", { class: "row" }, h("strong", {}, `${r.zone} 区`), h("span", { class: "muted" }, `主机 ${r.host}`)),
           kv([
             ["数据目录", h("code", {}, r.data_dir)],
             ["最后上报", ago(r.reported_at, c.now)],
@@ -784,7 +785,7 @@ async function viewConfig() {
         ["最大尝试次数", srv.max_attempts],
       ]),
       h("details", { style: "margin-top:12px" }, h("summary", { class: "muted", style: "cursor:pointer" }, "完整服务端配置（JSON）"),
-        h("pre", { class: "box" }, JSON.stringify(srv, null, 2)))));
+        h("pre", { class: "box" }, JSON.stringify(srv, null, 2))))]);
 }
 
 // ------------------------------------------------------------------ audit
@@ -792,6 +793,7 @@ async function viewConfig() {
 const AUDIT_LABEL = {
   "workflow.submit": "提交工作流", "workflow.cancel": "取消工作流", "task.assign": "派发任务", "run.complete": "运行结束",
   "run.expired": "租约过期", "artifact.read": "读取产物", "artifact.denied": "拒绝访问", "artifact.download": "下载产物",
+  "session.create": "新建对话", "session.message": "发送消息", "plan.propose": "提出计划", "plan.approve": "批准计划", "plan.reject": "拒绝计划",
 };
 
 async function viewAudit() {
