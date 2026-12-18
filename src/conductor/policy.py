@@ -20,6 +20,22 @@ BUILTIN_DETECTORS = [
 ]
 
 
+PATH_TOKEN = re.compile(r"[\w.\-*/~]*/[\w.\-*/~]*|[\w\-]+\.[\w\-]+", re.ASCII)
+
+
+def mentioned_paths(text: str) -> list[str]:
+    """Path-like tokens in free text, plus every suffix after a '/', so that
+    `/srv/app/secrets/prod.env` is matched by a `secrets/**` rule."""
+    out: list[str] = []
+    for token in PATH_TOKEN.findall(text):
+        token = token.rstrip("./")
+        while token.startswith(("./", "/")):
+            token = token[1:] if token.startswith("/") else token[2:]
+        parts = token.split("/")
+        out.extend("/".join(parts[i:]) for i in range(len(parts)) if parts[i])
+    return out
+
+
 @dataclass
 class Classified:
     level: str
@@ -31,13 +47,21 @@ def classify_task(task: TaskSpec, cfg: ClassificationConfig) -> Classified:
     level = task.level
     reasons = [f"声明为 {task.level}"]
 
+    text = "\n".join([task.title, task.description, *task.acceptance])
+    mentioned = mentioned_paths(text)
     for rule in cfg.paths:
+        if rank(rule.level) <= rank(level):
+            continue
         hit = next((p for p in task.paths if fnmatchcase(p, rule.glob)), None)
-        if hit and rank(rule.level) > rank(level):
-            level = rule.level
+        if hit:
             reasons.append(f"路径 {hit} 命中规则 {rule.glob} → {rule.level}")
+        else:
+            hit = next((p for p in mentioned if fnmatchcase(p, rule.glob)), None)
+            if hit:
+                reasons.append(f"描述中提到的路径 {hit} 命中规则 {rule.glob} → {rule.level}")
+        if hit:
+            level = rule.level
 
-    text = f"{task.title}\n{task.description}"
     rules = (BUILTIN_DETECTORS if cfg.builtin_detectors else []) + cfg.content
     for rule in rules:
         if rank(rule.level) > rank(level) and re.search(rule.pattern, text):

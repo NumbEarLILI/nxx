@@ -17,6 +17,24 @@ def test_path_rule_raises_level():
 
 
 @pytest.mark.parametrize(
+    "task, level",
+    [
+        ({"title": "检查secrets/prod.env里的数据库密码"}, "L3"),
+        ({"title": "审阅", "description": "看看 /srv/app/secrets/db.yaml 的配置。"}, "L3"),
+        ({"title": "跑测试", "acceptance": ["cat ./secrets/x && make test"]}, "L3"),
+        ({"title": "改 .env 模板", "description": "只改 config/.env.example"}, "L2"),
+        ({"title": "写 README.md", "description": "介绍 src/app.py 的用法"}, "L0"),
+    ],
+)
+def test_paths_mentioned_in_text_are_classified(task, level):
+    cfg = ClassificationConfig.model_validate(
+        {"paths": [{"glob": "secrets/**", "level": "L3"}, {"glob": "**/.env*", "level": "L2"}]}
+    )
+    c = classify_workflow(wf({"id": "a", **task}).tasks, cfg)["a"]
+    assert c.level == level, c.reasons
+
+
+@pytest.mark.parametrize(
     "text, level",
     [
         ("use api_key = sk-abcdef123456", "L3"),

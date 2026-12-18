@@ -4,6 +4,11 @@ admin_token_env: CONDUCTOR_ADMIN_TOKEN
 lease_seconds: 300          # 执行器失联超过该时长，任务重新排队
 max_attempts: 2
 
+coordinator:                # 主 agent（conductor coordinator）的接入配置；不配置则对话页不可用
+  token_env: CONDUCTOR_COORDINATOR_TOKEN
+  auto_approve_max_level: null   # 例如 L0：所有任务都不高于该级别的计划自动执行；null 表示一律人工批准
+  turn_lease_seconds: 600
+
 zones:
   trusted:
     clearance: L3
