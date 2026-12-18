@@ -5,7 +5,7 @@ import pytest
 from conftest import make_runner, server_config
 from fastapi.testclient import TestClient
 
-from conductor.coordinator import Coordinator, CoordinatorConfig, to_chat_messages
+from conductor.coordinator import PLAN_NOT_SUBMITTED, Coordinator, CoordinatorConfig, to_chat_messages
 from conductor.server import create_app
 from conductor.store import Store
 
@@ -166,11 +166,29 @@ def test_auto_approve_only_within_limit(tmp_path, admin):
 def test_invalid_plan_is_reported_back_to_model(client, admin):
     sid = new_session(client, admin, "x")
     bad = {"name": "bad", "tasks": [{"id": "a", "title": "a", "depends_on": ["missing"]}]}
-    script = Script(call("propose_workflow", **bad), say("修正中"))
+    good = {"name": "good", "tasks": [{"id": "a", "title": "a", "requires": ["docs"]}]}
+    script = Script(
+        call("propose_workflow", **bad), say("已修正，请批准"), call("propose_workflow", 2, **good), say("请审阅计划")
+    )
     coordinator(client, script).run_once()
     result = json.loads(script.seen[1][-1]["content"])
     assert "工作流不合法" in result["error"] and "missing" in json.dumps(result["details"])
-    assert client.get(f"/api/sessions/{sid}", headers=admin).json()["plans"] == {}
+    # Ending the turn after a failed proposal is pushed back to the model instead of reaching the user.
+    assert script.seen[2][-1] == {"role": "user", "content": PLAN_NOT_SUBMITTED}
+    session = client.get(f"/api/sessions/{sid}", headers=admin).json()
+    texts = [m["content"].get("text") for m in session["messages"] if m["role"] == "assistant"]
+    assert "已修正，请批准" not in texts and texts[-1] == "请审阅计划"
+    assert [p["spec"]["name"] for p in session["plans"].values()] == ["good"]
+
+
+def test_model_that_never_fixes_its_plan_is_eventually_shown(client, admin):
+    sid = new_session(client, admin, "x")
+    bad = {"name": "bad", "tasks": [{"id": "a", "title": "a", "depends_on": ["missing"]}]}
+    script = Script(call("propose_workflow", **bad), say("一"), say("二"), say("提交失败：依赖不存在"))
+    coordinator(client, script).run_once()
+    session = client.get(f"/api/sessions/{sid}", headers=admin).json()
+    assert session["messages"][-1]["content"]["text"] == "提交失败：依赖不存在"
+    assert session["plans"] == {} and script.replies == []
 
 
 def test_model_failure_is_reported_and_turn_released(client, admin):

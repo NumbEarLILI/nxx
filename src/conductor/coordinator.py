@@ -144,6 +144,12 @@ SYSTEM_PROMPT = """你是 conductor 的主 agent，负责和用户对话，并�
 {instructions}"""
 
 
+PLAN_NOT_SUBMITTED = (
+    "[系统] 你最近一次调用 propose_workflow 失败了，计划没有提交，用户界面上看不到任何计划。"
+    "请根据错误信息修正后再次调用 propose_workflow；确实无法修正时，如实告诉用户计划提交失败及原因。"
+)
+
+
 class Coordinator:
     def __init__(self, cfg: CoordinatorConfig, client: httpx.Client | None = None, llm: LLM | None = None):
         self.cfg = cfg
@@ -181,10 +187,16 @@ class Coordinator:
         log.info("turn %s for session %s", turn_id, sid)
         try:
             messages = [{"role": "system", "content": self._system_prompt()}, *to_chat_messages(turn["messages"])]
+            plan_failed, nudges = False, 0
             for _ in range(self.cfg.max_steps):
                 reply = self.llm(messages, TOOLS)
                 calls = reply.get("tool_calls") or []
                 text = (reply.get("content") or "").strip()
+                if not calls and plan_failed and nudges < 2:
+                    # Weaker models often announce a fix and ask for approval without resubmitting.
+                    nudges += 1
+                    messages += [assistant_message(text, []), {"role": "user", "content": PLAN_NOT_SUBMITTED}]
+                    continue
                 if not calls:
                     self._post(sid, turn_id, [{"role": "assistant", "content": {"text": text or "（没有回复内容）"}}])
                     break
@@ -195,6 +207,8 @@ class Coordinator:
                 messages.append(assistant_message(text, stored_calls))
                 for call in stored_calls:
                     result = self._run_tool(sid, turn_id, call["name"], call["arguments"])
+                    if call["name"] == "propose_workflow":
+                        plan_failed = _is_error(result)
                     self._post(sid, turn_id, [{"role": "tool", "content": {"tool_call_id": call["id"], "name": call["name"], "content": result}}])
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
             else:
@@ -232,7 +246,9 @@ class Coordinator:
                 }
                 resp = self.http.post(f"{base}/plans", json=body)
                 if resp.status_code == 422:
-                    return _json({"error": "工作流不合法，请修正后重新提交", "details": resp.json().get("detail")})
+                    return _json(
+                        {"error": "工作流不合法，计划没有提交，用户看不到它。请按 details 修正后重新调用 propose_workflow", "details": resp.json().get("detail")}
+                    )
                 resp.raise_for_status()
                 result = resp.json()
                 result["next"] = (
@@ -348,6 +364,14 @@ def compact_workflow(wf: dict[str, Any]) -> dict[str, Any]:
 
 def _json(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False)
+
+
+def _is_error(result: str) -> bool:
+    try:
+        data = json.loads(result)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and "error" in data
 
 
 # ---------------------------------------------------------------- model client
