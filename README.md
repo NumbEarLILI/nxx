@@ -30,12 +30,15 @@ export CONDUCTOR_TRUSTED_ZONE_TOKEN=... COMPANY_LLM_KEY=...
 conductor runner --config examples/runner-trusted.yaml
 ```
 
-普通区主机：
+普通区主机（默认优先使用 Cursor CLI；它用 Cursor 的云端模型，所以只放在普通区）：
 
 ```bash
-export CONDUCTOR_GENERAL_ZONE_TOKEN=... ANTHROPIC_API_KEY=... OPENAI_API_KEY=...
+curl https://cursor.com/install -fsS | bash      # 安装 Cursor CLI（命令名 agent）
+export CONDUCTOR_GENERAL_ZONE_TOKEN=... CURSOR_API_KEY=...   # 或在本机执行一次 agent login
 conductor runner --config examples/runner-general.yaml
 ```
+
+Claude Code、Codex、Gemini CLI 的接入方式见 `examples/runner-general.yaml`，不用的 agent 从执行器配置和 `server.yaml` 中删掉即可。
 
 ### 3. 在可信区启动主 agent
 
@@ -78,6 +81,6 @@ conductor status <workflow-id>
 | `examples/server.yaml` | 区域、agent、分类规则、主 agent 接入、webhook 触发器 |
 | `examples/coordinator.yaml` | 主 agent（私有模型服务地址、团队约定） |
 | `examples/runner-trusted.yaml` | 可信区执行器（opencode + 私有模型） |
-| `examples/runner-general.yaml` | 普通区执行器（Claude Code、Codex、Gemini） |
+| `examples/runner-general.yaml` | 普通区执行器（Cursor CLI 优先，另有 Claude Code、Codex、Gemini） |
 | `examples/opencode-private.json` | 只允许使用公司私有模型服务的 opencode 配置 |
 | `examples/workflow-payment.yaml` | 普通任务与敏感任务混合的工作流 |

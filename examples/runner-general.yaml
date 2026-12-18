@@ -3,7 +3,7 @@ server: http://conductor.internal.example.com:8700
 zone: general
 token_env: CONDUCTOR_GENERAL_ZONE_TOKEN
 data_dir: /var/lib/conductor/general
-inherit_env: [PATH, HOME, LANG, ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY]
+inherit_env: [PATH, HOME, LANG, CURSOR_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY]
 # 导出工作区时剔除这些路径；它们既不在文件树里，也不在 git 历史里
 workspace_exclude:
   - "secrets/**"
@@ -14,7 +14,12 @@ workspace_exclude:
 allowed_sources:
   - /srv/repos
   - /srv/docs
-agents:
+agents:                     # 排在前面的优先派发
+  # 安装：curl https://cursor.com/install -fsS | bash；鉴权：CURSOR_API_KEY，或在本机执行一次 `agent login`
+  cursor:
+    command: ["agent", "-p", "--force", "--trust", "--output-format", "text", "{prompt}"]
+    timeout: 3600
+    slots: 2
   claude-code:
     command: ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits"]
     slots: 2

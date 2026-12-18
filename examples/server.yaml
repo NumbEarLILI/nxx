@@ -24,6 +24,11 @@ agents:
     zone: trusted
     capabilities: [code, review, security, docs, data]
     max_concurrency: 1
+  # Cursor CLI 使用 Cursor 的云端模型，只能放在普通区。能力相同时，执行器配置里排在前面的 agent 优先派发。
+  - id: cursor
+    zone: general
+    capabilities: [code, review, test, docs, frontend, research]
+    max_concurrency: 2
   - id: claude-code
     zone: general
     capabilities: [code, review, docs, frontend]
