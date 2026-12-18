@@ -841,9 +841,11 @@ async function viewConfigEdit() {
           h("ul", {}, r.warnings.map((w) => h("li", {}, w))),
           h("label", { class: "row", style: "margin-top:6px" }, ack, "我已了解以上影响，仍要保存"))
         : null,
-      h("div", { class: "card" },
-        h("h2", {}, "与正在运行的配置相比"),
-        r.changes.length ? h("ul", { class: "change-list" }, r.changes.map((c) => h("li", {}, c))) : h("div", { class: "muted" }, "没有变化")));
+      r.changes.length || !r.problems.length
+        ? h("div", { class: "card" },
+          h("h2", {}, "与正在运行的配置相比"),
+          r.changes.length ? h("ul", { class: "change-list" }, r.changes.map((c) => h("li", {}, c))) : h("div", { class: "muted" }, "没有变化"))
+        : null);
   };
 
   async function check() {
