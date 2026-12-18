@@ -26,7 +26,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
     from .server import create_app
 
     cfg = ServerConfig.model_validate(load_yaml(args.config))
-    uvicorn.run(create_app(cfg), host=args.host, port=args.port)
+    uvicorn.run(create_app(cfg, config_path=args.config), host=args.host, port=args.port)
 
 
 def cmd_runner(args: argparse.Namespace) -> None:

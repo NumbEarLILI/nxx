@@ -46,6 +46,15 @@ class Engine(ConversationMixin):
     def record_coordinator_report(self, report: CoordinatorReport) -> None:
         self.coordinator_report = {**report.model_dump(), "reported_at": time.time()}
 
+    def busy(self) -> tuple[set[str], set[str]]:
+        rows = self.store.query("SELECT DISTINCT zone, agent_id FROM tasks WHERE status = 'running'")
+        return {r["zone"] for r in rows if r["zone"]}, {r["agent_id"] for r in rows if r["agent_id"]}
+
+    def apply_config(self, cfg: ServerConfig, actor: str, detail: dict[str, Any]) -> None:
+        self.cfg = cfg
+        with self.store.tx() as db:
+            self.store.audit(db, actor, "config.update", **detail)
+
     def config_view(self) -> dict[str, Any]:
         """Effective configuration of every process, as far as the server knows it. Contains env var
         names but never their values."""

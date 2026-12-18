@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
-import time
 import json
+import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from . import triggers
+from .config_edit import Review, review_change
 from .engine import Conflict, Engine, Invalid, NotFound, PolicyError
 from .models import CoordinatorReport, RunnerReport, ServerConfig, WorkflowSpec
 
@@ -27,6 +31,12 @@ class Offer(BaseModel):
 class ClaimRequest(BaseModel):
     agents: list[Offer]
     report: RunnerReport | None = None
+
+
+class ConfigEdit(BaseModel):
+    text: str = Field(max_length=1_000_000)
+    base_sha256: str = ""
+    acknowledge_warnings: bool = False
 
 
 class CoordinatorClaim(BaseModel):
@@ -149,8 +159,13 @@ def _bearer(request: Request) -> str:
     return auth[7:].strip()
 
 
-def create_app(cfg: ServerConfig) -> FastAPI:
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def create_app(cfg: ServerConfig, config_path: str | Path | None = None) -> FastAPI:
     engine = Engine(cfg)
+    config_lock = threading.Lock()
     admin_token = cfg.secret(cfg.admin_token_env)
     zone_tokens = {name: cfg.secret(z.token_env) for name, z in cfg.zones.items()}
     coordinator_token = cfg.secret(cfg.coordinator.token_env) if cfg.coordinator else None
@@ -225,6 +240,67 @@ def create_app(cfg: ServerConfig) -> FastAPI:
     def config(_: str = Depends(admin)) -> dict[str, Any]:
         return engine.config_view()
 
+    def read_source() -> str:
+        if config_path is None:
+            raise Conflict("服务启动时没有指定配置文件，不能在线编辑")
+        return Path(config_path).read_text(encoding="utf-8")
+
+    def review(text: str) -> tuple[ServerConfig | None, Review]:
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            return None, Review(problems=[f"YAML 格式错误：{exc}"])
+        try:
+            new = ServerConfig.model_validate(data)
+        except ValidationError as exc:
+            return None, Review(problems=[f"{'.'.join(map(str, e['loc'])) or '配置'}：{e['msg']}" for e in exc.errors()])
+        busy_zones, busy_agents = engine.busy()
+        return new, review_change(engine.cfg, new, busy_zones, busy_agents)
+
+    @app.get("/api/config/source")
+    def config_source(_: str = Depends(admin)) -> dict[str, Any]:
+        if config_path is None:
+            return {"editable": False, "path": None}
+        text = read_source()
+        try:
+            in_sync = ServerConfig.model_validate(yaml.safe_load(text)) == engine.cfg
+        except (yaml.YAMLError, ValidationError):
+            in_sync = False
+        return {"editable": True, "path": str(Path(config_path).resolve()), "text": text, "sha256": _sha(text), "in_sync": in_sync}
+
+    @app.post("/api/config/check")
+    def config_check(req: ConfigEdit, _: str = Depends(admin)) -> dict[str, Any]:
+        _, r = review(req.text)
+        return {"ok": not r.problems, "changes": r.changes, "problems": r.problems, "warnings": r.warnings}
+
+    @app.put("/api/config/source")
+    def config_save(req: ConfigEdit, actor: str = Depends(admin)) -> dict[str, Any]:
+        with config_lock:
+            current = read_source()
+            if req.base_sha256 != _sha(current):
+                raise Conflict("配置文件在你打开编辑器之后被修改过，请重新加载后再改")
+            new, r = review(req.text)
+            if new is None or r.problems:
+                raise Invalid(*r.problems)
+            if r.warnings and not req.acknowledge_warnings:
+                raise Conflict("这次修改会降低隔离强度，需要确认：" + "；".join(r.warnings))
+            if not r.changes and req.text == current:
+                return {"changes": [], "warnings": [], "sha256": _sha(current)}
+            history = Path(engine.cfg.data_dir) / "config-history"
+            history.mkdir(parents=True, exist_ok=True)
+            backup = history / f"server-{time.strftime('%Y%m%d-%H%M%S')}-{_sha(current)[:8]}.yaml"
+            backup.write_text(current, encoding="utf-8")
+            tmp = Path(f"{config_path}.tmp")
+            tmp.write_text(req.text, encoding="utf-8")
+            os.replace(tmp, config_path)
+            for name in list(zone_tokens):
+                if name not in new.zones:
+                    del zone_tokens[name]
+            for name, z in new.zones.items():
+                zone_tokens.setdefault(name, new.secret(z.token_env))
+            engine.apply_config(new, actor, {"changes": r.changes, "warnings": r.warnings, "backup": str(backup), "sha256": _sha(req.text)})
+            return {"changes": r.changes, "warnings": r.warnings, "sha256": _sha(req.text)}
+
     @app.post("/api/workflows")
     async def submit(request: Request, actor: str = Depends(admin)) -> dict[str, Any]:
         body = await request.body()
@@ -262,11 +338,11 @@ def create_app(cfg: ServerConfig) -> FastAPI:
 
     @app.post("/api/hooks/{name}")
     async def hook(name: str, request: Request) -> JSONResponse:
-        trigger = next((t for t in cfg.triggers if t.name == name), None)
+        trigger = next((t for t in engine.cfg.triggers if t.name == name), None)
         if trigger is None:
             raise HTTPException(404, "unknown trigger")
         body = await request.body()
-        if not triggers.verify(cfg.secret(trigger.secret_env), body, request.headers):
+        if not triggers.verify(engine.cfg.secret(trigger.secret_env), body, request.headers):
             raise HTTPException(401, "invalid signature")
         try:
             payload = json.loads(body or b"null")
