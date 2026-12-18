@@ -182,6 +182,7 @@ pre.box {
 .notice.sealed { background: #f5f3ff; color: #5b21b6; }
 .notice.error { background: #fef2f2; color: #991b1b; white-space: pre-wrap; word-break: break-word; }
 .notice.ok { background: #f0fdf4; color: #166534; }
+.notice.warn { background: #fffbeb; color: #92400e; }
 ul.reasons { margin: 0; padding-left: 18px; font-size: 13px; }
 .artifact { display: flex; align-items: center; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); font-family: var(--mono); font-size: 12.5px; }
 
@@ -238,6 +239,8 @@ div.tool-line { display: inline-flex; align-items: center; gap: 6px; }
 .plan-table td { vertical-align: top; font-size: 13px; }
 .plan-desc summary { cursor: pointer; font-size: 12px; color: var(--accent); margin-top: 4px; }
 .plan-desc .text-block { margin-top: 6px; max-width: 460px; }
+.plan-cmds { margin-top: 6px; font-size: 12px; color: #92400e; }
+.plan-cmds code { display: block; margin-top: 3px; padding: 3px 6px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 4px; color: #1f2937; white-space: pre-wrap; word-break: break-all; }
 
 /* ---------- login & toast */
 .login { max-width: 420px; margin: 12vh auto 0; }

@@ -153,12 +153,15 @@ def test_auto_approve_only_within_limit(tmp_path, admin):
     client = TestClient(create_app(cfg))
     sid = new_session(client, admin, "x")
     low = {"name": "low", "tasks": [{"id": "a", "title": "a", "requires": ["docs"]}]}
-    script = Script(call("propose_workflow", 1, **low), call("propose_workflow", 2, **PLAN), say("ok"))
+    with_cmd = {"name": "cmd", "tasks": [{"id": "a", "title": "a", "requires": ["docs"], "acceptance": ["make test"]}]}
+    script = Script(
+        call("propose_workflow", 1, **low), call("propose_workflow", 2, **PLAN), call("propose_workflow", 3, **with_cmd), say("ok")
+    )
     coordinator(client, script).run_once()
-    first = json.loads(script.seen[1][-1]["content"])
-    second = json.loads(script.seen[2][-1]["content"])
+    first, second, third = (json.loads(script.seen[i][-1]["content"]) for i in (1, 2, 3))
     assert first["status"] == "approved" and first["workflow_id"]
     assert second["status"] == "pending" and second["workflow_id"] is None
+    assert third["status"] == "pending", "plans with acceptance commands always need a human"
     session = client.get(f"/api/sessions/{sid}", headers=admin).json()
     assert any(m["content"].get("text", "").startswith("已自动批准") for m in session["messages"] if m["role"] == "event")
 

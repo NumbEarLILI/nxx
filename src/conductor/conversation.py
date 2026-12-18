@@ -172,7 +172,9 @@ class ConversationMixin:
             self.store.audit(db, "coordinator", "plan.propose", plan_id=plan_id, session_id=sid, levels={k: v["level"] for k, v in level_view.items()})
             limit = self.cfg.coordinator.auto_approve_max_level
             workflow_id = None
-            if limit is not None and all(rank(v["level"]) <= rank(limit) for v in level_view.values()):
+            # Acceptance commands are model-written shell commands run on runner machines: always ask a human.
+            has_commands = any(t.acceptance for t in spec.tasks)
+            if limit is not None and not has_commands and all(rank(v["level"]) <= rank(limit) for v in level_view.values()):
                 plan = db.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
                 workflow_id = self._start_plan(db, plan, "auto-approve")
         return {

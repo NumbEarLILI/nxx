@@ -880,6 +880,7 @@ function planCard(plan, session, ov, refresh) {
     } catch (e) { toast(e.message, true); }
   };
   const toOpen = plan.spec.tasks.filter((t) => !ov.zones.some((z) => z.sealed && rank(plan.levels[t.id].level) >= rank(z.min_level)));
+  const commands = plan.spec.tasks.reduce((n, t) => n + (t.acceptance || []).length, 0);
 
   return h("div", { class: `plan plan-${plan.status}` },
     h("div", { class: "row" },
@@ -896,6 +897,12 @@ function planCard(plan, session, ov, refresh) {
           h("td", {},
             h("div", {}, t.title),
             h("div", { class: "muted", style: "font-size:12px" }, t.id),
+            t.workspace && t.workspace.type !== "none"
+              ? h("div", { class: "muted", style: "font-size:12px" }, `工作区：${{ git: "git 仓库", dir: "目录" }[t.workspace.type] || t.workspace.type} ${t.workspace.source || ""}${t.workspace.ref ? ` @ ${t.workspace.ref}` : ""}`)
+              : null,
+            t.acceptance && t.acceptance.length
+              ? h("div", { class: "plan-cmds" }, h("div", {}, "验收命令（在执行器上以 shell 运行）"), t.acceptance.map((c) => h("code", {}, c)))
+              : null,
             t.description ? h("details", { class: "plan-desc" }, h("summary", {}, "agent 将收到的完整内容"), h("div", { class: "text-block" }, `${t.title}\n\n${t.description}`)) : null),
           h("td", {}, t.requires.map((r) => h("span", { class: "chip" }, r))),
           h("td", {}, t.depends_on.length ? t.depends_on.map((d) => h("span", { class: "chip" }, d)) : h("span", { class: "muted" }, "—")),
@@ -906,6 +913,9 @@ function planCard(plan, session, ov, refresh) {
       toOpen.length
         ? h("div", { class: "notice sealed", style: "margin-top:10px" },
           `批准前请确认：${toOpen.length} 个任务会交给普通区 agent，展开“agent 将收到的完整内容”检查其中没有不该外传的信息。`)
+        : null,
+      commands
+        ? h("div", { class: "notice warn", style: "margin-top:10px" }, `计划包含 ${commands} 条由主 agent 编写的验收命令，会在执行器机器上运行，请逐条确认。`)
         : null,
       rejecting
         ? h("div", { style: "margin-top:10px" }, reasonBox,
