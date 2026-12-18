@@ -122,3 +122,9 @@ def test_agent_with_running_task_cannot_be_removed(setup, tmp_path):
 def test_editing_disabled_without_config_file(client):
     assert client.get("/api/config/source", headers=ADMIN).json() == {"editable": False, "path": None}
     assert client.put("/api/config/source", headers=ADMIN, json={"text": "x"}).status_code == 409
+
+
+def test_yaml_errors_are_reported_in_chinese_with_line(setup):
+    client, _ = setup
+    r = client.post("/api/config/check", headers=ADMIN, json={"text": "data_dir: x\nmax_attempts 2\nzones: {}\n"}).json()
+    assert not r["ok"] and r["problems"] == ["YAML 格式错误，第 2 行第 1 列附近：缺少冒号“:”"]

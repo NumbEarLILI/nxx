@@ -72,6 +72,11 @@ function s(tag, attrs, ...children) {
   return el;
 }
 
+function fill(el, ...children) {
+  el.replaceChildren();
+  append(el, children);
+}
+
 function append(el, children) {
   for (const c of children.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
@@ -799,7 +804,7 @@ async function viewConfigEdit() {
       h("div", { class: "sub" }, src.editable ? src.path : "")),
     h("a", { class: "btn", href: "#/config" }, "返回配置"));
   if (!src.editable) {
-    main().replaceChildren(head, h("div", { class: "card notice warn" }, "编排服务启动时没有指定配置文件，不能在线编辑。请用 conductor serve --config <文件> 启动。"));
+    fill(main(), head, h("div", { class: "card notice warn" }, "编排服务启动时没有指定配置文件，不能在线编辑。请用 conductor serve --config <文件> 启动。"));
     return;
   }
 
@@ -815,7 +820,7 @@ async function viewConfigEdit() {
   editor.addEventListener("input", () => {
     state.configDraft = { base, text: editor.value };
     last = null;
-    result.replaceChildren();
+    fill(result, );
   });
   editor.addEventListener("keydown", (e) => {
     if (e.key === "Tab") {
@@ -826,7 +831,7 @@ async function viewConfigEdit() {
 
   const render = (r) => {
     ack.checked = false;
-    result.replaceChildren(
+    fill(result, 
       r.problems.length
         ? h("div", { class: "card notice error" }, h("strong", {}, "不能保存："), h("ul", {}, r.problems.map((p) => h("li", {}, p))))
         : null,
@@ -847,7 +852,7 @@ async function viewConfigEdit() {
       last = await api.post("/api/config/check", { text: editor.value });
       render(last);
     } catch (e) {
-      result.replaceChildren(h("div", { class: "card notice error" }, e.message));
+      fill(result, h("div", { class: "card notice error" }, e.message));
     } finally {
       checkBtn.disabled = false;
     }
@@ -869,19 +874,19 @@ async function viewConfigEdit() {
       toast(r.changes.length ? `已保存并生效（${r.changes.length} 处修改）` : "没有变化");
       location.hash = "#/config";
     } catch (e) {
-      result.replaceChildren(h("div", { class: "card notice error" }, `保存失败：\n${e.message}`));
+      fill(result, h("div", { class: "card notice error" }, `保存失败：\n${e.message}`));
     } finally {
       saveBtn.disabled = false;
     }
   }
 
-  main().replaceChildren(head,
+  fill(main(), head,
     src.in_sync ? null : h("div", { class: "card notice warn" }, "文件内容与正在运行的配置不一致（文件被直接修改过但服务没有重启）。下面的修改对比以正在运行的配置为准，保存后以文件内容为准。"),
     h("div", { class: "grid-2" },
       h("div", {},
         h("div", { class: "card" },
           h("div", { class: "row", style: "margin-bottom:10px" },
-            h("button", { class: "btn small", onclick: () => { editor.value = src.text; state.configDraft = null; last = null; result.replaceChildren(); } }, "撤销所有修改"),
+            h("button", { class: "btn small", onclick: () => { editor.value = src.text; state.configDraft = null; last = null; fill(result, ); } }, "撤销所有修改"),
             h("span", { class: "spacer" }), checkBtn, saveBtn),
           editor),
         result),

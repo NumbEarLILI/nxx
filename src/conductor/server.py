@@ -159,6 +159,24 @@ def _bearer(request: Request) -> str:
     return auth[7:].strip()
 
 
+YAML_PROBLEMS = {
+    "could not find expected ':'": "缺少冒号“:”",
+    "mapping values are not allowed here": "这里不能出现“键: 值”（检查缩进，或给含冒号的值加引号）",
+    "found character '\\t' that cannot start any token": "不能用 Tab 缩进，请用空格",
+    "expected <block end>, but found '-'": "列表项“-”的缩进不对",
+    "found undefined alias": "引用了未定义的锚点",
+}
+
+
+def _yaml_error(exc: yaml.YAMLError) -> str:
+    mark = getattr(exc, "problem_mark", None)
+    if "simple key" in (getattr(exc, "context", None) or ""):
+        mark = getattr(exc, "context_mark", None) or mark
+    problem = getattr(exc, "problem", None) or str(exc)
+    where = f"第 {mark.line + 1} 行第 {mark.column + 1} 列附近：" if mark else ""
+    return f"YAML 格式错误，{where}{YAML_PROBLEMS.get(problem, problem)}"
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -249,7 +267,7 @@ def create_app(cfg: ServerConfig, config_path: str | Path | None = None) -> Fast
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as exc:
-            return None, Review(problems=[f"YAML 格式错误：{exc}"])
+            return None, Review(problems=[_yaml_error(exc)])
         try:
             new = ServerConfig.model_validate(data)
         except ValidationError as exc:
