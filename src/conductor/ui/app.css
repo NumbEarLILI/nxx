@@ -277,3 +277,7 @@ code.cmd { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, mon
 .two-col { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; }
 .two-col h3 { font-size: 13px; margin: 0; color: var(--muted); font-weight: 600; }
 .kv code { font-size: 12px; word-break: break-all; }
+textarea.config-editor { min-height: 640px; }
+.change-list, .help-list { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.change-list li { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
+.notice ul { margin: 6px 0 0; padding-left: 18px; }

@@ -137,6 +137,7 @@ const api = {
   },
   get(path) { return this.req("GET", path); },
   post(path, body) { return this.req("POST", path, body); },
+  put(path, body) { return this.req("PUT", path, body); },
 };
 
 const VALIDATION_MESSAGES = [
@@ -216,6 +217,7 @@ async function route() {
     else if (view === "workflows") await viewWorkflows();
     else if (view === "submit") viewSubmit();
     else if (view === "agents") await viewAgents();
+    else if (view === "config" && arg === "edit") await viewConfigEdit();
     else if (view === "config") await viewConfig();
     else if (view === "audit") await viewAudit();
     else await viewChat(arg ? decodeURIComponent(arg) : null);
@@ -675,8 +677,10 @@ async function viewConfig() {
   append(main(), [
     h("div", { class: "page-head" },
       h("div", {}, h("h1", {}, "配置"),
-        h("div", { class: "sub" }, "只读。配置保存在各进程的 YAML 文件中，修改后重启对应进程生效；环境变量只显示名称，不显示值。")),
-      h("button", { class: "btn", onclick: route }, "刷新")),
+        h("div", { class: "sub" }, "服务端配置可在线编辑；执行器和主 agent 的配置保存在各自机器的 YAML 文件中，修改后重启对应进程。环境变量只显示名称，不显示值。")),
+      h("div", { class: "row" },
+        h("button", { class: "btn", onclick: route }, "刷新"),
+        h("a", { class: "btn primary", href: "#/config/edit" }, "编辑服务端配置"))),
     c.unprovided_agents.length
       ? h("div", { class: "card notice warn" }, `服务端声明了、但没有执行器提供的 agent：${c.unprovided_agents.join("、")}。派给它们的任务会一直排队；执行器启动后 1 分钟内会上报配置。`)
       : null,
@@ -788,12 +792,116 @@ async function viewConfig() {
         h("pre", { class: "box" }, JSON.stringify(srv, null, 2))))]);
 }
 
+async function viewConfigEdit() {
+  const src = await api.get("/api/config/source");
+  const head = h("div", { class: "page-head" },
+    h("div", {}, h("h1", {}, "编辑服务端配置"),
+      h("div", { class: "sub" }, src.editable ? src.path : "")),
+    h("a", { class: "btn", href: "#/config" }, "返回配置"));
+  if (!src.editable) {
+    main().replaceChildren(head, h("div", { class: "card notice warn" }, "编排服务启动时没有指定配置文件，不能在线编辑。请用 conductor serve --config <文件> 启动。"));
+    return;
+  }
+
+  let base = src.sha256;
+  const editor = h("textarea", { class: "code config-editor", spellcheck: "false" });
+  editor.value = state.configDraft && state.configDraft.base === base ? state.configDraft.text : src.text;
+  const ack = h("input", { type: "checkbox" });
+  const result = h("div");
+  const checkBtn = h("button", { class: "btn", onclick: () => check() }, "检查修改");
+  const saveBtn = h("button", { class: "btn primary", onclick: () => save() }, "保存并生效");
+  let last = null;
+
+  editor.addEventListener("input", () => {
+    state.configDraft = { base, text: editor.value };
+    last = null;
+    result.replaceChildren();
+  });
+  editor.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
+    }
+  });
+
+  const render = (r) => {
+    ack.checked = false;
+    result.replaceChildren(
+      r.problems.length
+        ? h("div", { class: "card notice error" }, h("strong", {}, "不能保存："), h("ul", {}, r.problems.map((p) => h("li", {}, p))))
+        : null,
+      r.warnings.length
+        ? h("div", { class: "card notice warn" },
+          h("strong", {}, "这次修改会降低隔离强度："),
+          h("ul", {}, r.warnings.map((w) => h("li", {}, w))),
+          h("label", { class: "row", style: "margin-top:6px" }, ack, "我已了解以上影响，仍要保存"))
+        : null,
+      h("div", { class: "card" },
+        h("h2", {}, "与正在运行的配置相比"),
+        r.changes.length ? h("ul", { class: "change-list" }, r.changes.map((c) => h("li", {}, c))) : h("div", { class: "muted" }, "没有变化")));
+  };
+
+  async function check() {
+    checkBtn.disabled = true;
+    try {
+      last = await api.post("/api/config/check", { text: editor.value });
+      render(last);
+    } catch (e) {
+      result.replaceChildren(h("div", { class: "card notice error" }, e.message));
+    } finally {
+      checkBtn.disabled = false;
+    }
+  }
+
+  async function save() {
+    if (!last) await check();
+    if (!last || last.problems.length) return;
+    if (last.warnings.length && !ack.checked) {
+      toast("请先勾选“我已了解以上影响”", true);
+      return;
+    }
+    saveBtn.disabled = true;
+    try {
+      const r = await api.put("/api/config/source", { text: editor.value, base_sha256: base, acknowledge_warnings: ack.checked });
+      base = r.sha256;
+      state.configDraft = null;
+      last = null;
+      toast(r.changes.length ? `已保存并生效（${r.changes.length} 处修改）` : "没有变化");
+      location.hash = "#/config";
+    } catch (e) {
+      result.replaceChildren(h("div", { class: "card notice error" }, `保存失败：\n${e.message}`));
+    } finally {
+      saveBtn.disabled = false;
+    }
+  }
+
+  main().replaceChildren(head,
+    src.in_sync ? null : h("div", { class: "card notice warn" }, "文件内容与正在运行的配置不一致（文件被直接修改过但服务没有重启）。下面的修改对比以正在运行的配置为准，保存后以文件内容为准。"),
+    h("div", { class: "grid-2" },
+      h("div", {},
+        h("div", { class: "card" },
+          h("div", { class: "row", style: "margin-bottom:10px" },
+            h("button", { class: "btn small", onclick: () => { editor.value = src.text; state.configDraft = null; last = null; result.replaceChildren(); } }, "撤销所有修改"),
+            h("span", { class: "spacer" }), checkBtn, saveBtn),
+          editor),
+        result),
+      h("div", { class: "card" },
+        h("h2", {}, "说明"),
+        h("ul", { class: "help-list" },
+          h("li", {}, "保存后立即生效，不需要重启；保存前的版本会备份到数据目录的 config-history 下，每次保存都记入审计日志。"),
+          h("li", {}, "可以在线修改：区域的级别和只进不出、agent 的声明、敏感级别判定规则、主 agent 的自动批准和轮次租约、webhook 触发器、租约和重试次数。"),
+          h("li", {}, "不能在线修改（需要改文件并重启）：data_dir、管理令牌和已有区域的 token_env、coordinator 段的增删和它的 token_env。"),
+          h("li", {}, "新增区域或触发器时，引用的令牌环境变量必须已在编排服务进程中设置、名称以 _TOKEN 或 _SECRET 结尾、值至少 16 个字符且不与其他令牌相同。"),
+          h("li", {}, "有正在运行任务的区域和 agent 不能删除或换区域。"),
+          h("li", {}, "执行器的命令和主 agent 的模型不在这里改，它们保存在各自机器的配置文件里。")))));
+}
+
 // ------------------------------------------------------------------ audit
 
 const AUDIT_LABEL = {
   "workflow.submit": "提交工作流", "workflow.cancel": "取消工作流", "task.assign": "派发任务", "run.complete": "运行结束",
   "run.expired": "租约过期", "artifact.read": "读取产物", "artifact.denied": "拒绝访问", "artifact.download": "下载产物",
-  "session.create": "新建对话", "session.message": "发送消息", "plan.propose": "提出计划", "plan.approve": "批准计划", "plan.reject": "拒绝计划",
+  "config.update": "修改配置", "session.create": "新建对话", "session.message": "发送消息", "plan.propose": "提出计划", "plan.approve": "批准计划", "plan.reject": "拒绝计划",
 };
 
 async function viewAudit() {
